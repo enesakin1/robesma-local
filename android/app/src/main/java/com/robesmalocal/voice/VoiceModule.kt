@@ -53,6 +53,13 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "RobesmaVoice"
 
+    /** Device locale tag (e.g. "tr-TR"); I18nManager.localeIdentifier is unavailable in the new architecture. */
+    @ReactMethod
+    fun getDeviceLocale(promise: Promise) {
+        val locales = reactContext.resources.configuration.locales
+        promise.resolve(if (locales.isEmpty) "" else locales[0].toLanguageTag())
+    }
+
     /** CSPRNG bytes as lowercase hex; feeds the JS secure-random pool. */
     @ReactMethod
     fun randomBytesHex(count: Double, promise: Promise) {

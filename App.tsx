@@ -38,6 +38,7 @@ import {
 import {primeSecureRandom, setNativeRandomSource} from './src/roborock/crypto';
 import {
   ensureMicrophonePermission,
+  getDeviceLocale,
   getSecureRandomHex,
   isDeviceSecure,
   onPartialTranscript,
@@ -108,6 +109,7 @@ const STRINGS = {
     disableLock: 'Turn off child lock',
     pinTooShort: 'PIN must be at least 4 digits',
     pinSaved: 'Child lock is on. Robesma will ask for your phone screen lock next time it opens.',
+    lockOff: 'Child lock is off.',
     account: 'Account',
     signOut: 'Sign out',
     about: 'About',
@@ -204,6 +206,7 @@ const STRINGS = {
     disableLock: 'Çocuk kilidini kapat',
     pinTooShort: 'PIN en az 4 hane olmalı',
     pinSaved: 'Çocuk kilidi açık. Robesma bir sonraki açılışında telefon kilidinizi soracak.',
+    lockOff: 'Çocuk kilidi kapalı.',
     account: 'Hesap',
     signOut: 'Çıkış yap',
     about: 'Hakkında',
@@ -354,8 +357,10 @@ function AppInner(): React.JSX.Element {
   const unlockedRef = useRef(false);
   const pendingSessionRef = useRef<{username: string; userData: UserData} | null>(null);
 
-  const deviceLanguage = normalizeLanguage(NativeModules.I18nManager?.localeIdentifier);
-  const language: VoiceLanguage = languageChoice === 'system' ? deviceLanguage : languageChoice;
+  const [systemLanguage, setSystemLanguage] = useState<VoiceLanguage>(() =>
+    normalizeLanguage(NativeModules.I18nManager?.localeIdentifier),
+  );
+  const language: VoiceLanguage = languageChoice === 'system' ? systemLanguage : languageChoice;
   const languageRef = useRef(language);
   languageRef.current = language;
   roomsRef.current = rooms;
@@ -465,6 +470,14 @@ function AppInner(): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // NativeModules.I18nManager is unavailable in the new architecture, so
+  // ask the platform for the device locale once at startup.
+  useEffect(() => {
+    void getDeviceLocale().then(tag => {
+      if (tag) setSystemLanguage(normalizeLanguage(tag));
+    });
+  }, []);
+
   useEffect(() => {
     const release = onRmsLevel(level => {
       levelRef.current = level;
@@ -543,6 +556,7 @@ function AppInner(): React.JSX.Element {
     await clearLock();
     setLockEnabled(false);
     unlockedRef.current = false;
+    showMessage(t.lockOff, 'success');
   };
 
   const sendCode = async () => {
@@ -834,6 +848,7 @@ function AppInner(): React.JSX.Element {
   };
 
   const openSettings = (from: 'login' | 'control') => {
+    setMessage('');
     setSettingsReturn(from);
     setScreen('settings');
     void isDeviceSecure().then(setDeviceSecure);
