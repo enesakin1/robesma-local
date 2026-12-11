@@ -20,18 +20,19 @@ to set up a server.
 - Robot status + battery, room list with tap-to-clean and long-press rename
 - Clean whole house / selected rooms, dock, pause, resume (continues the
   same job after a charging break), stop
-- Multiple maps: picker at the bottom when the robot has 2+ maps
+- Multiple maps: picker when the robot has 2+ maps, with a per-map delete
+  (two confirmations) — handy for removing an empty leftover map
 - Remap (delete map + quick mapping) behind a confirmation dialog
+- Optional child lock using the phone's own screen lock (PIN, pattern or
+  biometric), off by default
 
 ## Supported robots
 
 Roborock vacuums on the **V1 protocol** (`pv = "1.0"`): S4/S5/S6/S7/S8
-families, Q5/Q7/Q8, Q Revo, Saros, G10 lines and similar. **Tested on a real
-device: none yet for this React Native build** — the protocol/crypto layer
-is unit-tested byte-for-byte against `python-roborock` 7.13.0 vectors, and
-the sibling Kotlin+backend app is owner-tested on a Q7 Max. Not supported:
-B01 models (newer Q7/Q10 with `sc`/`ss` model codes) and A01 devices
-(Dyad/Zeo).
+families, Q5/Q7/Q8, Q Revo, Saros, G10 lines and similar. The protocol/crypto
+layer is unit-tested byte-for-byte against `python-roborock` 7.13.0 vectors.
+Not supported: B01 models (newer Q7/Q10 with `sc`/`ss` model codes) and A01
+devices (Dyad/Zeo).
 
 ## Build and run
 

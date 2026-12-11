@@ -1,8 +1,13 @@
 package com.robesmalocal.voice
 
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.DialogInterface
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -47,6 +52,65 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
     private var ttsWatchdog: Runnable? = null
 
     override fun getName(): String = "RobesmaVoice"
+
+    @ReactMethod
+    fun isDeviceSecure(promise: Promise) {
+        val keyguard = reactContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? KeyguardManager
+        promise.resolve(keyguard?.isDeviceSecure == true)
+    }
+
+    /**
+     * Prompts with the device's existing screen lock (PIN/pattern/password
+     * or biometric, whichever the user set up). Used for the child lock so
+     * no separate app PIN has to be remembered.
+     */
+    @ReactMethod
+    fun promptDeviceUnlock(title: String, subtitle: String, promise: Promise) {
+        if (Build.VERSION.SDK_INT < 28) {
+            promise.reject("UNSUPPORTED", "Device credential prompt requires Android 9+")
+            return
+        }
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "No foreground activity for the credential prompt")
+            return
+        }
+        val executor = activity.mainExecutor
+        val builder = BiometricPrompt.Builder(activity)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+        if (Build.VERSION.SDK_INT >= 30) {
+            builder.setAllowedAuthenticators(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+                .setNegativeButton(
+                    "Cancel",
+                    executor,
+                    DialogInterface.OnClickListener { _, _ ->
+                        promise.reject("CANCELLED", "Unlock cancelled")
+                    },
+                )
+        }
+        val prompt = builder.build()
+        prompt.authenticate(
+            CancellationSignal(),
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult?,
+                ) {
+                    promise.resolve(true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    promise.reject("AUTH_ERROR", errString?.toString() ?: "Unlock failed ($errorCode)")
+                }
+            },
+        )
+    }
 
     // Required by NativeEventEmitter on the JS side (no-op sinks).
     @ReactMethod
@@ -330,6 +394,11 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
                 failPendingSpeak("TTS_TIMEOUT", "Text-to-speech timed out")
             }
         }.also { mainHandler.postDelayed(it, TTS_WATCHDOG_MS) }
+        try {
+            engine.setSpeechRate(0.95f)
+        } catch (_: Exception) {
+            // Rate is a nicety; never fail speech over it.
+        }
         val speakResult = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (speakResult != TextToSpeech.SUCCESS) {
             failPendingSpeak("TTS_ERROR", "Text-to-speech refused to speak")

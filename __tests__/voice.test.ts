@@ -4,9 +4,9 @@ import {
   normalizeLanguage,
   parseConfirmation,
   parseVoiceCommand,
+  spokenRoomName,
   type VoiceRoom,
 } from '../src/voice/parser';
-import {hashPin, newPinSalt, verifyPin} from '../src/voice/lock';
 import {stateText} from '../src/roborock/client';
 import {extractSegmentMap} from '../src/roborock/client';
 
@@ -148,23 +148,6 @@ describe('confirmation', () => {
   });
 });
 
-describe('child lock pin hashing', () => {
-  it('verifies the correct pin and rejects wrong ones', () => {
-    const salt = newPinSalt();
-    const hash = hashPin(salt, '1234');
-    expect(verifyPin('1234', salt, hash)).toBe(true);
-    expect(verifyPin('1235', salt, hash)).toBe(false);
-    expect(verifyPin('', salt, hash)).toBe(false);
-  });
-
-  it('same pin with different salts hashes differently', () => {
-    const a = hashPin(newPinSalt(), '1234');
-    const b = hashPin(newPinSalt(), '1234');
-    expect(a).not.toBe(b);
-    expect(a).toHaveLength(64);
-  });
-});
-
 describe('localized state text', () => {
   it('turkish labels', () => {
     expect(stateText(5, 'tr')).toBe('Temizlik yapıyor');
@@ -195,5 +178,25 @@ describe('room mapping parsing formats', () => {
         [20, 'iot-c'],
       ]),
     );
+  });
+});
+
+describe('spoken room names (turkish)', () => {
+  it('converts accusative cloud names to nominative for speech', () => {
+    expect(spokenRoomName('Mutfağı', 'tr')).toBe('Mutfak');
+    expect(spokenRoomName('Antreyi', 'tr')).toBe('Antre');
+    expect(spokenRoomName('Çalışma odasını', 'tr')).toBe('Çalışma odası');
+    expect(spokenRoomName('Ebeveyn yatak odasını', 'tr')).toBe('Ebeveyn yatak odası');
+  });
+
+  it('leaves nominative/possessive names untouched', () => {
+    expect(spokenRoomName('Oturma odası', 'tr')).toBe('Oturma odası');
+    expect(spokenRoomName('Yatak odası', 'tr')).toBe('Yatak odası');
+    expect(spokenRoomName('Salonu', 'tr')).toBe('Salonu');
+    expect(spokenRoomName('Mutfak', 'tr')).toBe('Mutfak');
+  });
+
+  it('never rewrites english names', () => {
+    expect(spokenRoomName('Kitchen', 'en')).toBe('Kitchen');
   });
 });

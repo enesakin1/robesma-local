@@ -464,6 +464,11 @@ export class RoborockClient {
     await this.command('load_multi_map', [mapFlag]);
   }
 
+  /** Deletes a stored map by flag (destructive; the UI confirms twice). */
+  async deleteMap(mapFlag: number): Promise<void> {
+    await this.command('del_map', [mapFlag]);
+  }
+
   async cleanRooms(segmentIds: number[]): Promise<void> {
     await this.command('app_segment_clean', [{segments: segmentIds, repeat: 1}]);
   }

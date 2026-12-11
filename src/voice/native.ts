@@ -5,6 +5,8 @@ interface VoiceModuleNative {
   stopListening: () => void;
   speak: (text: string, locale: string) => Promise<void>;
   stopSpeaking: () => void;
+  isDeviceSecure: () => Promise<boolean>;
+  promptDeviceUnlock: (title: string, subtitle: string) => Promise<boolean>;
   addListener: (eventName: string) => void;
   removeListeners: (count: number) => void;
 }
@@ -40,6 +42,24 @@ export async function speak(text: string, locale: string): Promise<void> {
 
 export function stopSpeaking(): void {
   Voice?.stopSpeaking();
+}
+
+/** Whether the phone has a screen lock (PIN/pattern/password/biometric). */
+export async function isDeviceSecure(): Promise<boolean> {
+  try {
+    return (await Voice?.isDeviceSecure()) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shows the system credential prompt (existing PIN/pattern/password or
+ * biometric, whatever the phone has). Resolves true on success.
+ */
+export async function promptDeviceUnlock(title: string, subtitle: string): Promise<boolean> {
+  if (!Voice) throw new Error('Voice module unavailable');
+  return Voice.promptDeviceUnlock(title, subtitle);
 }
 
 /** Subscribes to microphone level events (0..1). Returns unsubscribe. */

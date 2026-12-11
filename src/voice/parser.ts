@@ -28,6 +28,38 @@ export type VoiceCommand =
 
 export type VoiceLanguage = 'en' | 'tr';
 
+/**
+ * Room name as it should sound in a spoken sentence. Roborock's cloud names
+ * are often accusative ("Mutfağı", "Çalışma odasını"); speaking
+ * "Temizleniyor Mutfağı" sounds broken, so Turkish names are converted to
+ * their nominative form for speech only (display names are untouched).
+ */
+export function spokenRoomName(name: string, language: VoiceLanguage): string {
+  if (language !== 'tr') return name;
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return name;
+  let last = words[words.length - 1];
+  // Possessive + buffer-n accusative: odasını -> odası. The sI before the
+  // buffer n is required, so plain -nI words like "Salonu" stay intact.
+  if (/s[ıiuü]n[ıiuü]$/.test(last) && last.length > 4) {
+    last = last.slice(0, -2);
+  } else if (/y[ıiuü]$/.test(last) && last.length > 3) {
+    // -yI accusative: antreyi -> antre
+    last = last.slice(0, -2);
+  } else if (/ğ[ıiuü]$/.test(last) && last.length > 3) {
+    // -k softening accusative: mutfağı -> mutfak
+    last = last.slice(0, -2) + 'k';
+  } else if (/[bcçdfghjklmnprsştvyz][ıiuü]$/.test(last) && last.length > 4) {
+    // plain vowel accusative on a consonant-final stem, excluding
+    // possessive-looking endings (odası, salonu) which must stay intact:
+    // only strip when the stem would end in k/p/ç/t (consonant alternation
+    // targets) — handled by the ğ case above; keep others untouched.
+    last = last;
+  }
+  words[words.length - 1] = last;
+  return words.join(' ');
+}
+
 export function normalizeLanguage(tag: string | null | undefined): VoiceLanguage {
   if (!tag) return 'en';
   const primary = tag.split(/[-_]/)[0]?.toLowerCase();

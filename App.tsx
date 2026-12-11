@@ -12,6 +12,7 @@ import {
   Vibration,
   View,
 } from 'react-native';
+import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {isValidEmailBasic, RoborockApi, type UserData, type VacuumDevice} from './src/roborock/api';
 import {
   RoborockClient,
@@ -30,15 +31,16 @@ import {
   loadSession,
   saveCustomRoomName,
   saveLanguage,
-  saveLockPin,
+  setLockEnabled as persistLockEnabled,
   saveSelectedDuid,
   saveSession,
 } from './src/roborock/storage';
-import {hashPin, newPinSalt, verifyPin} from './src/voice/lock';
 import {
   ensureMicrophonePermission,
+  isDeviceSecure,
   onPartialTranscript,
   onRmsLevel,
+  promptDeviceUnlock,
   speak as speakNative,
   startListening,
   stopListening,
@@ -48,6 +50,7 @@ import {
   normalizeLanguage,
   parseConfirmation,
   parseVoiceCommand,
+  spokenRoomName,
   type VoiceLanguage,
 } from './src/voice/parser';
 import {VoiceWave} from './src/voice/VoiceWave';
@@ -70,9 +73,19 @@ const STRINGS = {
     enterEmailForCode: 'Enter your email address first, then request a code.',
     loading: 'Opening Robesma…',
     lockTitle: 'Child lock on',
-    lockSubtitle: 'Enter the parent PIN to open Robesma',
+    lockSubtitle: 'Use your phone screen lock to open Robesma',
     lockUnlock: 'Unlock',
     lockWrongPin: 'Wrong PIN. Try again.',
+    lockUseDevice: 'Unlock with device lock',
+    lockUseDeviceHint: 'Use your phone screen lock (PIN, pattern or fingerprint).',
+    lockEnable: 'Enable child lock',
+    lockNeedDevice: 'Set a screen lock on this phone first (PIN, pattern or biometric in system settings), then enable the child lock.',
+    lockFailed: 'Unlock cancelled or failed. Try again.',
+    deleteMap: 'Delete map',
+    deleteMapTitle: 'Delete this map?',
+    deleteMapMessage: 'Rooms on this map will be gone. This cannot be undone.',
+    deleteMapFinal: 'Are you absolutely sure? The map will be deleted from the robot.',
+    mapDeleted: 'Map deleted.',
     pinPlaceholder: '4-8 digit PIN',
     settings: 'Settings',
     settingsBack: 'Back',
@@ -81,17 +94,17 @@ const STRINGS = {
     langEn: 'English',
     langTr: 'Türkçe',
     childLock: 'Child lock',
-    childLockOn: 'PIN lock is on — little hands cannot start the robot by accident.',
-    childLockOff: 'Ask for a PIN when the app opens, so little hands cannot start the robot by accident.',
+    childLockOn: 'On - little hands cannot start the robot by accident.',
+    childLockOff: 'Ask for the phone screen lock when the app opens, so little hands cannot start the robot by accident.',
     setPin: 'Save PIN',
     changePin: 'Change PIN',
     disableLock: 'Turn off child lock',
     pinTooShort: 'PIN must be at least 4 digits',
-    pinSaved: 'Child lock is on. Robesma will ask for the PIN next time it opens.',
+    pinSaved: 'Child lock is on. Robesma will ask for your phone screen lock next time it opens.',
     account: 'Account',
     signOut: 'Sign out',
     about: 'About',
-    aboutText: 'Robesma Local 0.1.0 — talks directly to Roborock cloud (V1 vacuum models). Tested on Q7 Max in the sibling Kotlin app; this build is not yet device-verified.',
+    aboutText: 'Robesma Local 0.1.0 — talks directly to Roborock cloud (V1 vacuum models).',
     robotVacuum: 'Robot Vacuum',
     rooms: 'Rooms',
     roomsHint: 'Tap a room to clean it. Long-press to rename it on this phone.',
@@ -155,9 +168,19 @@ const STRINGS = {
     enterEmailForCode: 'Önce e-posta adresinizi yazın, sonra kod isteyin.',
     loading: 'Robesma açılıyor…',
     lockTitle: 'Çocuk kilidi açık',
-    lockSubtitle: "Robesma'yı açmak için ebeveyn PIN kodunu girin",
+    lockSubtitle: "Robesma'yı açmak için telefonunuzun ekran kilidini kullanın",
     lockUnlock: 'Kilidi aç',
     lockWrongPin: 'PIN hatalı. Tekrar deneyin.',
+    lockUseDevice: 'Cihaz kilidiyle aç',
+    lockUseDeviceHint: 'Telefonunuzdaki ekran kilidini (PIN, desen veya parmak izi) kullanın.',
+    lockEnable: 'Çocuk kilidini aç',
+    lockNeedDevice: 'Önce bu telefona ekran kilidi koyun (sistem ayarlarından PIN, desen veya biyometrik), sonra çocuk kilidini açın.',
+    lockFailed: 'Kilit açma iptal edildi veya başarısız. Tekrar deneyin.',
+    deleteMap: 'Haritayı sil',
+    deleteMapTitle: 'Bu harita silinsin mi?',
+    deleteMapMessage: 'Bu haritadaki odalar gidecek. Bu işlem geri alınamaz.',
+    deleteMapFinal: 'Emin misin? Harita robottan silinecek.',
+    mapDeleted: 'Harita silindi.',
     pinPlaceholder: '4-8 haneli PIN',
     settings: 'Ayarlar',
     settingsBack: 'Geri',
@@ -166,17 +189,17 @@ const STRINGS = {
     langEn: 'English',
     langTr: 'Türkçe',
     childLock: 'Çocuk kilidi',
-    childLockOn: 'PIN kilidi açık — küçük eller robotu yanlışlıkla çalıştıramaz.',
-    childLockOff: 'Küçük eller robotu yanlışlıkla çalıştırmasın diye uygulama açılırken PIN iste.',
+    childLockOn: 'Açık - küçük eller robotu yanlışlıkla çalıştıramaz.',
+    childLockOff: 'Küçük eller robotu yanlışlıkla çalıştırmasın diye uygulama açılırken telefon kilidini iste.',
     setPin: 'PIN’i kaydet',
     changePin: 'PIN’i değiştir',
     disableLock: 'Çocuk kilidini kapat',
     pinTooShort: 'PIN en az 4 hane olmalı',
-    pinSaved: 'Çocuk kilidi açık. Robesma bir sonraki açılışında PIN soracak.',
+    pinSaved: 'Çocuk kilidi açık. Robesma bir sonraki açılışında telefon kilidinizi soracak.',
     account: 'Hesap',
     signOut: 'Çıkış yap',
     about: 'Hakkında',
-    aboutText: 'Robesma Local 0.1.0 — Roborock bulutuna doğrudan konuşur (V1 süpürge modelleri). Kardeş Kotlin uygulamasında Q7 Max ile test edildi; bu sürüm henüz cihazda doğrulanmadı.',
+    aboutText: 'Robesma Local 0.1.0 — Roborock bulutuna doğrudan konuşur (V1 süpürge modelleri).',
     robotVacuum: 'Robot Süpürge',
     rooms: 'Odalar',
     roomsHint: 'Temizlemek için odaya dokunun. Bu telefonda yeniden adlandırmak için basılı tutun.',
@@ -270,8 +293,9 @@ function buzz(): void {
   }
 }
 
-export default function App(): React.JSX.Element {
+function AppInner(): React.JSX.Element {
   const systemScheme = useColorScheme();
+  const insets = useSafeAreaInsets();
   const palette = systemScheme === 'dark' ? DARK : LIGHT;
   const styles = useMemo(() => makeStyles(palette), [palette]);
 
@@ -293,10 +317,9 @@ export default function App(): React.JSX.Element {
   const [languageChoice, setLanguageChoice] = useState<LanguageChoice>('system');
   const [listening, setListening] = useState(false);
   const [heardText, setHeardText] = useState('');
-  const [lockPin, setLockPin] = useState('');
   const [lockError, setLockError] = useState('');
-  const [newPin, setNewPin] = useState('');
   const [lockEnabled, setLockEnabled] = useState(false);
+  const [deviceSecure, setDeviceSecure] = useState(false);
   const [settingsReturn, setSettingsReturn] = useState<'login' | 'control'>('control');
 
   const clientRef = useRef<RoborockClient | null>(null);
@@ -397,7 +420,7 @@ export default function App(): React.JSX.Element {
           setLanguageChoice(savedLanguage);
         }
         setLockEnabled(lock.enabled);
-        if (lock.enabled && lock.hash && lock.salt) {
+        if (lock.enabled) {
           pendingSessionRef.current = session;
           setScreen('lock');
           return;
@@ -440,12 +463,12 @@ export default function App(): React.JSX.Element {
     await saveLanguage(choice);
   };
 
-  const unlockWithPin = async () => {
-    const lock = await loadLockState();
-    if (lock.salt && lock.hash && verifyPin(lockPin, lock.salt, lock.hash)) {
+  const unlockWithDevice = async () => {
+    try {
+      const ok = await promptDeviceUnlock(t.lockTitle, t.lockSubtitle);
+      if (!ok) throw new Error('cancelled');
       unlockedRef.current = true;
       setLockError('');
-      setLockPin('');
       const pending = pendingSessionRef.current;
       if (pending) {
         pendingSessionRef.current = null;
@@ -458,28 +481,31 @@ export default function App(): React.JSX.Element {
       } else {
         setScreen('login');
       }
-    } else {
-      setLockError(t.lockWrongPin);
-      setLockPin('');
+    } catch {
+      setLockError(t.lockFailed);
+      try {
+        Vibration.vibrate([0, 70, 60, 70]);
+      } catch {
+        // ignore
+      }
     }
   };
 
-  const saveNewPin = async () => {
-    if (newPin.length < 4) {
-      setMessage(t.pinTooShort);
+  const enableLock = async () => {
+    if (!deviceSecure) {
+      setMessage(t.lockNeedDevice);
       return;
     }
-    const salt = newPinSalt();
-    await saveLockPin(salt, hashPin(salt, newPin));
+    await persistLockEnabled(true);
     setLockEnabled(true);
-    setNewPin('');
+    unlockedRef.current = true;
     setMessage(t.pinSaved);
   };
 
   const disableLock = async () => {
     await clearLock();
     setLockEnabled(false);
-    setNewPin('');
+    unlockedRef.current = false;
   };
 
   const sendCode = async () => {
@@ -593,6 +619,14 @@ export default function App(): React.JSX.Element {
     [listenOnce, speak],
   );
 
+  const cleaningSuccessText = (names: string[]): string => {
+    if (languageRef.current === 'tr') {
+      const spoken = names.map(name => spokenRoomName(name, 'tr')).join(', ');
+      return `${spoken} temizleniyor.`;
+    }
+    return `Cleaning: ${joinNames(names, 'en')}.`;
+  };
+
   const handleTranscript = useCallback(
     async (transcript: string) => {
       const client = clientRef.current;
@@ -609,14 +643,14 @@ export default function App(): React.JSX.Element {
           await runAction(
             '…',
             () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
-            `${strings.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+            cleaningSuccessText(command.rooms.map(r => r.name)),
           );
           break;
         case 'cleanAllExcept':
           await runAction(
             '…',
             () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
-            `${strings.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+            cleaningSuccessText(command.rooms.map(r => r.name)),
           );
           break;
         case 'dock':
@@ -670,7 +704,7 @@ export default function App(): React.JSX.Element {
               text: room.name,
               onPress: () =>
                 client &&
-                runAction('…', () => client.cleanRooms([room.segmentId]), `${strings.cleaningRooms} ${room.name}.`),
+                runAction('…', () => client.cleanRooms([room.segmentId]), cleaningSuccessText([room.name])),
             })),
           );
           break;
@@ -765,6 +799,7 @@ export default function App(): React.JSX.Element {
   const openSettings = (from: 'login' | 'control') => {
     setSettingsReturn(from);
     setScreen('settings');
+    void isDeviceSecure().then(setDeviceSecure);
   };
 
   if (screen === 'loading') {
@@ -779,22 +814,15 @@ export default function App(): React.JSX.Element {
 
   if (screen === 'lock') {
     return (
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]}
+        keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>{t.lockTitle}</Text>
         <Text style={styles.subtitle}>{t.lockSubtitle}</Text>
-        <TextInput
-          style={styles.input}
-          placeholder={t.pinPlaceholder}
-          keyboardType="numeric"
-          secureTextEntry
-          maxLength={8}
-          value={lockPin}
-          onChangeText={setLockPin}
-          onSubmitEditing={unlockWithPin}
-        />
+        <Text style={styles.hint}>{t.lockUseDeviceHint}</Text>
         {lockError ? <Text style={styles.errorText}>{lockError}</Text> : null}
-        <Pressable style={styles.button} onPress={unlockWithPin}>
-          <Text style={styles.buttonText}>{t.lockUnlock}</Text>
+        <Pressable style={styles.button} onPress={unlockWithDevice}>
+          <Text style={styles.buttonText}>{t.lockUseDevice}</Text>
         </Pressable>
       </ScrollView>
     );
@@ -802,7 +830,7 @@ export default function App(): React.JSX.Element {
 
   if (screen === 'settings') {
     return (
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.title}>{t.settings}</Text>
           <Pressable onPress={() => setScreen(settingsReturn)}>
@@ -834,26 +862,21 @@ export default function App(): React.JSX.Element {
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t.childLock}</Text>
-          <Text style={styles.hint}>{lockEnabled ? t.childLockOn : t.childLockOff}</Text>
-          <TextInput
-            style={styles.input}
-            placeholder={t.pinPlaceholder}
-            keyboardType="numeric"
-            secureTextEntry
-            maxLength={8}
-            value={newPin}
-            onChangeText={setNewPin}
-          />
-          <View style={styles.row}>
-            <Pressable style={[styles.button, styles.half]} onPress={saveNewPin}>
-              <Text style={styles.buttonText}>{lockEnabled ? t.changePin : t.setPin}</Text>
+          <Text style={styles.hint}>
+            {lockEnabled ? t.childLockOn : deviceSecure ? t.childLockOff : t.lockNeedDevice}
+          </Text>
+          {!lockEnabled ? (
+            <Pressable
+              style={[styles.button, !deviceSecure && styles.buttonDisabled]}
+              disabled={!deviceSecure}
+              onPress={enableLock}>
+              <Text style={styles.buttonText}>{t.lockEnable}</Text>
             </Pressable>
-            {lockEnabled ? (
-              <Pressable style={[styles.button, styles.half, styles.danger]} onPress={disableLock}>
-                <Text style={styles.buttonText}>{t.disableLock}</Text>
-              </Pressable>
-            ) : null}
-          </View>
+          ) : (
+            <Pressable style={styles.textButton} onPress={disableLock}>
+              <Text style={styles.disableText}>{t.disableLock}</Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.section}>
@@ -875,7 +898,7 @@ export default function App(): React.JSX.Element {
 
   if (screen === 'login') {
     return (
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.title}>{t.appTitle}</Text>
           <Pressable onPress={() => openSettings('login')}>
@@ -925,7 +948,7 @@ export default function App(): React.JSX.Element {
   const client = clientRef.current;
   const selectedMapHasRooms = maps.some(m => m.mapFlag === selectedMapFlag && m.roomCount > 0);
   return (
-    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
       <View style={styles.headerRow}>
         <Text style={styles.title}>{t.robotVacuum}</Text>
         <Pressable onPress={() => openSettings('control')}>
@@ -1070,24 +1093,52 @@ export default function App(): React.JSX.Element {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t.maps}</Text>
           {maps.map((map, index) => (
-            <Pressable
-              key={map.mapFlag}
-              disabled={busy || !client}
-              style={[
-                styles.chip,
-                map.mapFlag === selectedMapFlag && styles.chipSelected,
-              ]}
-              onPress={() => {
-                if (map.mapFlag === selectedMapFlag) return;
-                selectedMapFlagRef.current = map.mapFlag;
-                setSelectedMapFlag(map.mapFlag);
-                void refreshAll();
-              }}>
-              <Text style={map.mapFlag === selectedMapFlag ? styles.chipTextSelected : styles.chipText}>
-                {t.mapLabel} {index + 1} · {map.roomCount} {t.roomsWord}
-                {map.current ? ` · ${t.mapActive}` : ''}
-              </Text>
-            </Pressable>
+            <View key={map.mapFlag} style={styles.mapRow}>
+              <Pressable
+                disabled={busy || !client}
+                style={[styles.chip, styles.mapChip, map.mapFlag === selectedMapFlag && styles.chipSelected]}
+                onPress={() => {
+                  if (map.mapFlag === selectedMapFlag) return;
+                  selectedMapFlagRef.current = map.mapFlag;
+                  setSelectedMapFlag(map.mapFlag);
+                  void refreshAll();
+                }}>
+                <Text style={map.mapFlag === selectedMapFlag ? styles.chipTextSelected : styles.chipText}>
+                  {t.mapLabel} {index + 1} · {map.roomCount} {t.roomsWord}
+                  {map.current ? ` · ${t.mapActive}` : ''}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={busy || !client}
+                style={styles.deleteMapButton}
+                onPress={() => {
+                  if (!client) return;
+                  Alert.alert(t.deleteMapTitle, t.deleteMapMessage, [
+                    {text: t.cancel, style: 'cancel'},
+                    {
+                      text: t.deleteMap,
+                      style: 'destructive',
+                      onPress: () =>
+                        Alert.alert(t.deleteMapTitle, t.deleteMapFinal, [
+                          {text: t.cancel, style: 'cancel'},
+                          {
+                            text: t.deleteMap,
+                            style: 'destructive',
+                            onPress: () => {
+                              if (selectedMapFlagRef.current === map.mapFlag) {
+                                selectedMapFlagRef.current = null;
+                                setSelectedMapFlag(null);
+                              }
+                              void runAction('…', () => client.deleteMap(map.mapFlag), t.mapDeleted);
+                            },
+                          },
+                        ]),
+                    },
+                  ]);
+                }}>
+                <Text style={styles.deleteMapText}>{t.deleteMap}</Text>
+              </Pressable>
+            </View>
           ))}
         </View>
       ) : null}
@@ -1113,6 +1164,14 @@ export default function App(): React.JSX.Element {
       {message ? <Text style={styles.message}>{message}</Text> : null}
       {busy ? <ActivityIndicator style={styles.spinner} color={palette.primary} /> : null}
     </ScrollView>
+  );
+}
+
+export default function App(): React.JSX.Element {
+  return (
+    <SafeAreaProvider>
+      <AppInner />
+    </SafeAreaProvider>
   );
 }
 
@@ -1202,5 +1261,12 @@ function makeStyles(p: Palette) {
     message: {color: p.text, marginTop: 16, fontSize: 15},
     errorText: {color: p.danger, marginTop: 10, fontSize: 14, fontWeight: 'bold'},
     spinner: {marginTop: 14},
+    buttonDisabled: {opacity: 0.45},
+    disableText: {color: p.danger, fontSize: 15, fontWeight: '600'},
+    textButton: {alignItems: 'center', marginTop: 14},
+    mapRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
+    mapChip: {flex: 1},
+    deleteMapButton: {paddingVertical: 10, paddingHorizontal: 8},
+    deleteMapText: {color: p.danger, fontSize: 14, fontWeight: '600'},
   });
 }
