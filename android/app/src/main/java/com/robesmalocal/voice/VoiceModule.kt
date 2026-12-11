@@ -35,6 +35,8 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
     private var pendingListen: Promise? = null
     private var lastPartial: String? = null
     private var partialAt = 0L
+    private var lastRmsEmitAt = 0L
+    private var lastRmsDb = 0f
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -149,7 +151,15 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
             lastPartial = null
             partialAt = 0L
         }
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastRmsEmitAt < 90L && kotlin.math.abs(rmsdB - lastRmsDb) < 1.5f) return
+            lastRmsEmitAt = now
+            lastRmsDb = rmsdB
+            val params = Arguments.createMap()
+            params.putDouble("db", rmsdB.toDouble())
+            emit("RobesmaVoiceRms", params)
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
 

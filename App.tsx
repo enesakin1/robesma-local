@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -8,24 +8,36 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useColorScheme,
   View,
 } from 'react-native';
 import {RoborockApi, type UserData, type VacuumDevice} from './src/roborock/api';
-import {RoborockClient, stateText, type MapInfo, type RobotStatus, type Room} from './src/roborock/client';
 import {
+  RoborockClient,
+  stateText,
+  type MapDetail,
+  type RobotStatus,
+  type Room,
+} from './src/roborock/client';
+import {
+  clearLock,
   clearSession,
   loadCustomRoomNames,
   loadLanguage,
+  loadLockState,
   loadSelectedDuid,
   loadSession,
   saveCustomRoomName,
   saveLanguage,
+  saveLockPin,
   saveSelectedDuid,
   saveSession,
 } from './src/roborock/storage';
+import {hashPin, newPinSalt, verifyPin} from './src/voice/lock';
 import {
   ensureMicrophonePermission,
   onPartialTranscript,
+  onRmsLevel,
   speak as speakNative,
   startListening,
   stopListening,
@@ -37,11 +49,71 @@ import {
   parseVoiceCommand,
   type VoiceLanguage,
 } from './src/voice/parser';
+import {VoiceWave} from './src/voice/VoiceWave';
 
-type Screen = 'login' | 'control';
+type Screen = 'loading' | 'lock' | 'login' | 'control' | 'settings';
+type LanguageChoice = 'system' | VoiceLanguage;
 
-const VOICE_STRINGS = {
+const STRINGS = {
   en: {
+    appTitle: 'Robesma Local',
+    loginSubtitle: 'Control your Roborock vacuum directly from this phone — no server needed.',
+    emailPlaceholder: 'Roborock email address',
+    sendEmailCode: 'Send email code',
+    codePlaceholder: 'Code from your email',
+    signIn: 'Sign in',
+    working: 'Working…',
+    codeSent: 'Code sent. Check your email inbox.',
+    enterEmailFirst: 'Enter your Roborock email address first.',
+    enterEmailForCode: 'Enter your email address first, then request a code.',
+    loading: 'Opening Robesma…',
+    lockTitle: 'Child lock on',
+    lockSubtitle: 'Enter the parent PIN to open Robesma',
+    lockUnlock: 'Unlock',
+    lockWrongPin: 'Wrong PIN. Try again.',
+    pinPlaceholder: '4-8 digit PIN',
+    settings: 'Settings',
+    settingsBack: 'Back',
+    language: 'Language',
+    langSystem: 'System default',
+    langEn: 'English',
+    langTr: 'Türkçe',
+    childLock: 'Child lock',
+    childLockOn: 'PIN lock is on — little hands cannot start the robot by accident.',
+    childLockOff: 'Ask for a PIN when the app opens, so little hands cannot start the robot by accident.',
+    setPin: 'Save PIN',
+    changePin: 'Change PIN',
+    disableLock: 'Turn off child lock',
+    pinTooShort: 'PIN must be at least 4 digits',
+    pinSaved: 'Child lock is on. Robesma will ask for the PIN next time it opens.',
+    account: 'Account',
+    signOut: 'Sign out',
+    about: 'About',
+    aboutText: 'Robesma Local 0.1.0 — talks directly to Roborock cloud (V1 vacuum models). Tested on Q7 Max in the sibling Kotlin app; this build is not yet device-verified.',
+    robotVacuum: 'Robot Vacuum',
+    rooms: 'Rooms',
+    roomsHint: 'Tap a room to clean it. Long-press to rename it on this phone.',
+    noRoomsGeneric: 'No rooms on the active map yet. Refresh, or pick another map below.',
+    mapNoRooms: 'This map has no rooms yet. Finish mapping or delete this map in the Roborock app.',
+    cleaning: 'Cleaning',
+    cleanAll: 'Clean whole house',
+    pause: 'Pause',
+    resume: 'Resume',
+    dock: 'Return to dock',
+    stop: 'Stop',
+    refresh: 'Refresh status',
+    remap: 'Remap (delete map + rescan)',
+    remapTitle: 'Delete map and rescan?',
+    remapMessage: 'The current map will be deleted and the robot will map the home again.',
+    cancel: 'Cancel',
+    maps: 'Maps',
+    mapLabel: 'Map',
+    roomsWord: 'rooms',
+    mapActive: 'active',
+    robot: 'Robot',
+    battery: 'Battery',
+    save: 'Save',
+    done: 'Done.',
     speak: '🎙 Speak',
     listening: 'Listening… tap to cancel',
     heard: 'Heard',
@@ -64,8 +136,68 @@ const VOICE_STRINGS = {
     resumeDone: 'Resuming cleaning.',
     stopDone: 'Cleaning stopped.',
     batteryUnknown: 'Could not read the battery level.',
+    switchMap: 'Switching map…',
+    remapStarted: 'Remapping started.',
   },
   tr: {
+    appTitle: 'Robesma Local',
+    loginSubtitle: 'Roborock süpürgenizi doğrudan bu telefondan kontrol edin — sunucu gerekmez.',
+    emailPlaceholder: 'Roborock e-posta adresi',
+    sendEmailCode: 'E-posta kodu gönder',
+    codePlaceholder: 'E-postaya gelen kod',
+    signIn: 'Giriş yap',
+    working: 'Çalışıyor…',
+    codeSent: 'Kod gönderildi. E-postanızı kontrol edin.',
+    enterEmailFirst: 'Önce Roborock e-posta adresinizi yazın.',
+    enterEmailForCode: 'Önce e-posta adresinizi yazın, sonra kod isteyin.',
+    loading: 'Robesma açılıyor…',
+    lockTitle: 'Çocuk kilidi açık',
+    lockSubtitle: "Robesma'yı açmak için ebeveyn PIN kodunu girin",
+    lockUnlock: 'Kilidi aç',
+    lockWrongPin: 'PIN hatalı. Tekrar deneyin.',
+    pinPlaceholder: '4-8 haneli PIN',
+    settings: 'Ayarlar',
+    settingsBack: 'Geri',
+    language: 'Dil',
+    langSystem: 'Sistem varsayılanı',
+    langEn: 'English',
+    langTr: 'Türkçe',
+    childLock: 'Çocuk kilidi',
+    childLockOn: 'PIN kilidi açık — küçük eller robotu yanlışlıkla çalıştıramaz.',
+    childLockOff: 'Küçük eller robotu yanlışlıkla çalıştırmasın diye uygulama açılırken PIN iste.',
+    setPin: 'PIN’i kaydet',
+    changePin: 'PIN’i değiştir',
+    disableLock: 'Çocuk kilidini kapat',
+    pinTooShort: 'PIN en az 4 hane olmalı',
+    pinSaved: 'Çocuk kilidi açık. Robesma bir sonraki açılışında PIN soracak.',
+    account: 'Hesap',
+    signOut: 'Çıkış yap',
+    about: 'Hakkında',
+    aboutText: 'Robesma Local 0.1.0 — Roborock bulutuna doğrudan konuşur (V1 süpürge modelleri). Kardeş Kotlin uygulamasında Q7 Max ile test edildi; bu sürüm henüz cihazda doğrulanmadı.',
+    robotVacuum: 'Robot Süpürge',
+    rooms: 'Odalar',
+    roomsHint: 'Temizlemek için odaya dokunun. Bu telefonda yeniden adlandırmak için basılı tutun.',
+    noRoomsGeneric: 'Aktif haritada henüz oda yok. Yenileyin veya aşağıdan başka harita seçin.',
+    mapNoRooms: 'Bu haritada henüz oda yok. Roborock uygulamasında haritalandırmayı bitirin veya bu haritayı silin.',
+    cleaning: 'Temizlik',
+    cleanAll: 'Tüm evi temizle',
+    pause: 'Duraklat',
+    resume: 'Devam et',
+    dock: 'İstasyona dön',
+    stop: 'Durdur',
+    refresh: 'Durumu yenile',
+    remap: 'Yeniden haritalandır (sil + tara)',
+    remapTitle: 'Harita silinip yeniden taransın mı?',
+    remapMessage: 'Mevcut harita silinecek ve robot evi yeniden haritalandıracak.',
+    cancel: 'Vazgeç',
+    maps: 'Haritalar',
+    mapLabel: 'Harita',
+    roomsWord: 'oda',
+    mapActive: 'aktif',
+    robot: 'Robot',
+    battery: 'Pil',
+    save: 'Kaydet',
+    done: 'Tamam.',
     speak: '🎙 Konuş',
     listening: 'Dinliyorum… iptal için dokunun',
     heard: 'Duyduğum',
@@ -88,8 +220,35 @@ const VOICE_STRINGS = {
     resumeDone: 'Temizliğe devam ediliyor.',
     stopDone: 'Temizlik durduruldu.',
     batteryUnknown: 'Pil bilgisi alınamadı.',
+    switchMap: 'Harita değiştiriliyor…',
+    remapStarted: 'Harita yeniden oluşturuluyor.',
   },
 } as const;
+
+interface Palette {
+  bg: string;
+  card: string;
+  text: string;
+  subtext: string;
+  primary: string;
+  onPrimary: string;
+  chipBg: string;
+  chipText: string;
+  border: string;
+  danger: string;
+  wave: string;
+}
+
+const LIGHT: Palette = {
+  bg: '#F7FAFC', card: '#FFFFFF', text: '#0F1E26', subtext: '#41535C',
+  primary: '#0F4C63', onPrimary: '#FFFFFF', chipBg: '#CBEAF2', chipText: '#05262E',
+  border: '#C2D2D9', danger: '#B3261E', wave: '#0F4C63',
+};
+const DARK: Palette = {
+  bg: '#0B141B', card: '#13222E', text: '#E6F2F7', subtext: '#9FB8C4',
+  primary: '#1E7F94', onPrimary: '#FFFFFF', chipBg: '#173A4A', chipText: '#CDEFF8',
+  border: '#2A4A5A', danger: '#D92D20', wave: '#7FD8F2',
+};
 
 function joinNames(names: string[], language: VoiceLanguage): string {
   const conjunction = language === 'tr' ? 've' : 'and';
@@ -100,7 +259,11 @@ function joinNames(names: string[], language: VoiceLanguage): string {
 }
 
 export default function App(): React.JSX.Element {
-  const [screen, setScreen] = useState<Screen>('login');
+  const systemScheme = useColorScheme();
+  const palette = systemScheme === 'dark' ? DARK : LIGHT;
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+
+  const [screen, setScreen] = useState<Screen>('loading');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
@@ -110,34 +273,43 @@ export default function App(): React.JSX.Element {
   const [message, setMessage] = useState<string>('');
   const [status, setStatus] = useState<RobotStatus | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
-  const [maps, setMaps] = useState<MapInfo[]>([]);
+  const [maps, setMaps] = useState<MapDetail[]>([]);
   const [devices, setDevices] = useState<VacuumDevice[]>([]);
+  const [selectedMapFlag, setSelectedMapFlag] = useState<number | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameText, setRenameText] = useState('');
-  const [language, setLanguage] = useState<VoiceLanguage>(() =>
-    normalizeLanguage(NativeModules.I18nManager?.localeIdentifier),
-  );
+  const [languageChoice, setLanguageChoice] = useState<LanguageChoice>('system');
   const [listening, setListening] = useState(false);
   const [heardText, setHeardText] = useState('');
+  const [lockPin, setLockPin] = useState('');
+  const [lockError, setLockError] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [lockEnabled, setLockEnabled] = useState(false);
+  const [settingsReturn, setSettingsReturn] = useState<'login' | 'control'>('control');
 
   const clientRef = useRef<RoborockClient | null>(null);
   const apiRef = useRef<RoborockApi | null>(null);
   const deviceRef = useRef<VacuumDevice | null>(null);
   const userDataRef = useRef<UserData | null>(null);
   const listeningRef = useRef(false);
-  const languageRef = useRef(language);
-  const roomsRef = useRef<Room[]>([]);
   const busyRef = useRef(false);
+  const roomsRef = useRef<Room[]>([]);
+  const selectedMapFlagRef = useRef<number | null>(null);
+  const levelRef = useRef(0);
+  const unlockedRef = useRef(false);
+  const pendingSessionRef = useRef<{username: string; userData: UserData} | null>(null);
 
+  const deviceLanguage = normalizeLanguage(NativeModules.I18nManager?.localeIdentifier);
+  const language: VoiceLanguage = languageChoice === 'system' ? deviceLanguage : languageChoice;
+  const languageRef = useRef(language);
   languageRef.current = language;
   roomsRef.current = rooms;
   busyRef.current = busy;
+  selectedMapFlagRef.current = selectedMapFlag;
 
-  const strings = VOICE_STRINGS[language];
+  const t = STRINGS[language];
 
   const speak = useCallback(async (text: string) => {
-    // Never talk over an open microphone: the recogniser would hear the
-    // app's own voice and could treat it as a command.
     if (listeningRef.current || !text) return;
     await speakNative(text, languageRef.current === 'tr' ? 'tr-TR' : 'en-US');
   }, []);
@@ -145,22 +317,26 @@ export default function App(): React.JSX.Element {
   const refreshAll = useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
+    let freshStatus: RobotStatus | null = null;
     try {
-      const [freshStatus, freshRooms] = await Promise.all([
-        client.getStatus(),
-        client.getRooms(),
-      ]);
+      freshStatus = await client.getStatus();
       setStatus(freshStatus);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+    try {
+      const page = await client.getRoomsPage(
+        freshStatus?.currentMap ?? null,
+        selectedMapFlagRef.current,
+      );
+      setMaps(page.maps);
+      if (page.mapFlag !== null) {
+        selectedMapFlagRef.current = page.mapFlag;
+        setSelectedMapFlag(page.mapFlag);
+      }
       const duid = deviceRef.current?.duid;
       const custom = duid ? await loadCustomRoomNames(duid) : {};
-      setRooms(
-        freshRooms.map(room => ({...room, name: custom[room.segmentId] ?? room.name})),
-      );
-      try {
-        setMaps(await client.getMaps());
-      } catch {
-        setMaps([]);
-      }
+      setRooms(page.rooms.map(room => ({...room, name: custom[room.segmentId] ?? room.name})));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     }
@@ -198,17 +374,31 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const savedLanguage = await loadLanguage();
-      if (savedLanguage === 'en' || savedLanguage === 'tr') {
-        setLanguage(savedLanguage);
-      }
-      const session = await loadSession();
-      if (!session || cancelled) return;
       try {
-        await enterControl(session.username, session.userData);
+        const [savedLanguage, session, lock] = await Promise.all([
+          loadLanguage(),
+          loadSession(),
+          loadLockState(),
+        ]);
+        if (cancelled) return;
+        if (savedLanguage === 'en' || savedLanguage === 'tr' || savedLanguage === 'system') {
+          setLanguageChoice(savedLanguage);
+        }
+        setLockEnabled(lock.enabled);
+        if (lock.enabled && lock.hash && lock.salt) {
+          pendingSessionRef.current = session;
+          setScreen('lock');
+          return;
+        }
+        if (session) {
+          await enterControl(session.username, session.userData);
+        } else {
+          setScreen('login');
+        }
       } catch (error) {
         if (!cancelled) {
           setMessage(error instanceof Error ? error.message : String(error));
+          setScreen('login');
         }
       }
     })();
@@ -220,22 +410,70 @@ export default function App(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    const release = onRmsLevel(level => {
+      levelRef.current = level;
+    });
+    return release;
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = onPartialTranscript(text => {
       if (listeningRef.current) setHeardText(text);
     });
     return unsubscribe;
   }, []);
 
-  const changeLanguage = async (next: VoiceLanguage) => {
-    setLanguage(next);
-    languageRef.current = next;
-    await saveLanguage(next);
+  const setLanguage = async (choice: LanguageChoice) => {
+    setLanguageChoice(choice);
+    await saveLanguage(choice);
+  };
+
+  const unlockWithPin = async () => {
+    const lock = await loadLockState();
+    if (lock.salt && lock.hash && verifyPin(lockPin, lock.salt, lock.hash)) {
+      unlockedRef.current = true;
+      setLockError('');
+      setLockPin('');
+      const pending = pendingSessionRef.current;
+      if (pending) {
+        pendingSessionRef.current = null;
+        try {
+          await enterControl(pending.username, pending.userData);
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : String(error));
+          setScreen('login');
+        }
+      } else {
+        setScreen('login');
+      }
+    } else {
+      setLockError(t.lockWrongPin);
+      setLockPin('');
+    }
+  };
+
+  const saveNewPin = async () => {
+    if (newPin.length < 4) {
+      setMessage(t.pinTooShort);
+      return;
+    }
+    const salt = newPinSalt();
+    await saveLockPin(salt, hashPin(salt, newPin));
+    setLockEnabled(true);
+    setNewPin('');
+    setMessage(t.pinSaved);
+  };
+
+  const disableLock = async () => {
+    await clearLock();
+    setLockEnabled(false);
+    setNewPin('');
   };
 
   const sendCode = async () => {
     const trimmed = email.trim();
     if (!trimmed) {
-      setMessage('Enter your Roborock email address first.');
+      setMessage(t.enterEmailFirst);
       return;
     }
     setSendingCode(true);
@@ -244,7 +482,7 @@ export default function App(): React.JSX.Element {
       apiRef.current = new RoborockApi(trimmed.toLowerCase());
       await apiRef.current.requestCode();
       setCodeSent(true);
-      setMessage('Code sent. Check your email inbox.');
+      setMessage(t.codeSent);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -254,7 +492,7 @@ export default function App(): React.JSX.Element {
 
   const verifyCode = async () => {
     if (!email.trim()) {
-      setMessage('Enter your email address first, then request a code.');
+      setMessage(t.enterEmailForCode);
       return;
     }
     if (!apiRef.current) return;
@@ -276,7 +514,7 @@ export default function App(): React.JSX.Element {
     setMessage(label);
     try {
       await action();
-      setMessage(successText ?? 'Done.');
+      setMessage(successText ?? t.done);
       if (successText) void speak(successText);
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -288,11 +526,8 @@ export default function App(): React.JSX.Element {
     }
   };
 
-  // ------------------------------------------------------------ voice handling
-
   const listenOnce = useCallback(async (): Promise<string> => {
     stopSpeaking();
-    // Give the audio route a moment after silencing TTS (echo guard).
     await new Promise<void>(resolve => setTimeout(() => resolve(), 280));
     listeningRef.current = true;
     setListening(true);
@@ -306,8 +541,8 @@ export default function App(): React.JSX.Element {
 
   const askConfirmation = useCallback(
     async (onConfirm: () => Promise<void>): Promise<void> => {
-      const t = VOICE_STRINGS[languageRef.current];
-      await speak(t.confirmRemap);
+      const strings = STRINGS[languageRef.current];
+      await speak(strings.confirmRemap);
       for (let attempt = 0; attempt < 2; attempt++) {
         let transcript = '';
         try {
@@ -322,15 +557,15 @@ export default function App(): React.JSX.Element {
           return;
         }
         if (answer === 'cancel') {
-          setMessage(t.confirmCancelled);
-          void speak(t.confirmCancelled);
+          setMessage(strings.confirmCancelled);
+          void speak(strings.confirmCancelled);
           return;
         }
-        setMessage(t.confirmRetry);
-        await speak(t.confirmRetry);
+        setMessage(strings.confirmRetry);
+        await speak(strings.confirmRetry);
       }
-      setMessage(t.confirmFailed);
-      void speak(t.confirmFailed);
+      setMessage(strings.confirmFailed);
+      void speak(strings.confirmFailed);
     },
     [listenOnce, speak],
   );
@@ -339,47 +574,47 @@ export default function App(): React.JSX.Element {
     async (transcript: string) => {
       const client = clientRef.current;
       if (!client) return;
-      const t = VOICE_STRINGS[languageRef.current];
+      const strings = STRINGS[languageRef.current];
       const lang = languageRef.current;
       const command = parseVoiceCommand(transcript, roomsRef.current, lang);
 
       switch (command.type) {
         case 'cleanAll':
-          await runAction('…', () => client.cleanAll(), t.cleaningAll);
+          await runAction('…', () => client.cleanAll(), strings.cleaningAll);
           break;
         case 'cleanRooms':
           await runAction(
             '…',
             () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
-            `${t.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+            `${strings.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
           );
           break;
         case 'cleanAllExcept':
           await runAction(
             '…',
             () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
-            `${t.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+            `${strings.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
           );
           break;
         case 'dock':
-          await runAction('…', () => client.dock(), t.dockDone);
+          await runAction('…', () => client.dock(), strings.dockDone);
           break;
         case 'pause':
-          await runAction('…', () => client.pause(), t.pauseDone);
+          await runAction('…', () => client.pause(), strings.pauseDone);
           break;
         case 'resume':
-          await runAction('…', () => client.resume(), t.resumeDone);
+          await runAction('…', () => client.resume(), strings.resumeDone);
           break;
         case 'stop':
-          await runAction('…', () => client.stop(), t.stopDone);
+          await runAction('…', () => client.stop(), strings.stopDone);
           break;
         case 'speakBattery': {
           const fresh = await client.getStatus().catch(() => null);
-          setStatus(fresh ?? status);
+          if (fresh) setStatus(fresh);
           const text =
             fresh?.battery !== null && fresh?.battery !== undefined
               ? `${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
-              : t.batteryUnknown;
+              : strings.batteryUnknown;
           setMessage(text);
           void speak(text);
           break;
@@ -387,7 +622,7 @@ export default function App(): React.JSX.Element {
         case 'speakStatus': {
           const fresh = await client.getStatus().catch(() => null);
           if (fresh) setStatus(fresh);
-          const text = `${stateText(fresh?.stateCode ?? status?.stateCode ?? null)}${
+          const text = `${stateText(fresh?.stateCode ?? status?.stateCode ?? null, lang)}${
             fresh?.battery !== null && fresh?.battery !== undefined
               ? ` ${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
               : '.'
@@ -398,36 +633,36 @@ export default function App(): React.JSX.Element {
         }
         case 'remap':
           await askConfirmation(() =>
-            runAction('…', () => client.remap(), lang === 'tr' ? 'Harita yeniden oluşturuluyor.' : 'Remapping started.'),
+            runAction('…', () => client.remap(), strings.remapStarted),
           );
           break;
         case 'ambiguousRooms':
         case 'unknownRoom': {
-          void speak(t.chooseRoom);
+          void speak(strings.chooseRoom);
           const candidates = command.type === 'ambiguousRooms' ? command.candidates : roomsRef.current;
           Alert.alert(
-            t.chooseRoom,
+            strings.chooseRoom,
             undefined,
             candidates.map(room => ({
               text: room.name,
               onPress: () =>
                 client &&
-                runAction('…', () => client.cleanRooms([room.segmentId]), `${t.cleaningRooms} ${room.name}.`),
+                runAction('…', () => client.cleanRooms([room.segmentId]), `${strings.cleaningRooms} ${room.name}.`),
             })),
           );
           break;
         }
         case 'unknownExclusion':
-          setMessage(t.unknownExclusion);
-          void speak(t.unknownExclusion);
+          setMessage(strings.unknownExclusion);
+          void speak(strings.unknownExclusion);
           break;
         case 'noRoomsToClean':
-          setMessage(t.noRoomsLeft);
-          void speak(t.noRoomsLeft);
+          setMessage(strings.noRoomsLeft);
+          void speak(strings.noRoomsLeft);
           break;
         default:
-          setMessage(t.unknownCommand);
-          void speak(t.unknownCommand);
+          setMessage(strings.unknownCommand);
+          void speak(strings.unknownCommand);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -443,7 +678,7 @@ export default function App(): React.JSX.Element {
     stopSpeaking();
     const granted = await ensureMicrophonePermission();
     if (!granted) {
-      const text = VOICE_STRINGS[languageRef.current].permissionDenied;
+      const text = STRINGS[languageRef.current].permissionDenied;
       setMessage(text);
       void speak(text);
       return;
@@ -457,10 +692,10 @@ export default function App(): React.JSX.Element {
       const code = error instanceof Error ? error.message : String(error);
       const text =
         code.includes('ERROR_NO_MATCH') || code.includes('ERROR_SPEECH_TIMEOUT')
-          ? VOICE_STRINGS[languageRef.current].noMatch
+          ? STRINGS[languageRef.current].noMatch
           : code === 'CANCELLED'
             ? ''
-            : VOICE_STRINGS[languageRef.current].voiceError;
+            : STRINGS[languageRef.current].voiceError;
       if (text) {
         setMessage(text);
         void speak(text);
@@ -476,6 +711,8 @@ export default function App(): React.JSX.Element {
     try {
       await saveSelectedDuid(device.duid);
       deviceRef.current = device;
+      selectedMapFlagRef.current = null;
+      setSelectedMapFlag(null);
       const roomNames = await api.getRoomNames(userData);
       clientRef.current?.disconnect();
       clientRef.current = new RoborockClient(userData, device, roomNames);
@@ -496,20 +733,135 @@ export default function App(): React.JSX.Element {
     setRooms([]);
     setMaps([]);
     setDevices([]);
+    setSelectedMapFlag(null);
     setCodeSent(false);
     setCode('');
   };
 
+  const openSettings = (from: 'login' | 'control') => {
+    setSettingsReturn(from);
+    setScreen('settings');
+  };
+
+  if (screen === 'loading') {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <Text style={styles.title}>{t.appTitle}</Text>
+        <ActivityIndicator style={styles.spinner} color={palette.primary} />
+        <Text style={styles.hint}>{t.loading}</Text>
+      </View>
+    );
+  }
+
+  if (screen === 'lock') {
+    return (
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <Text style={styles.title}>{t.lockTitle}</Text>
+        <Text style={styles.subtitle}>{t.lockSubtitle}</Text>
+        <TextInput
+          style={styles.input}
+          placeholder={t.pinPlaceholder}
+          keyboardType="numeric"
+          secureTextEntry
+          maxLength={8}
+          value={lockPin}
+          onChangeText={setLockPin}
+          onSubmitEditing={unlockWithPin}
+        />
+        {lockError ? <Text style={styles.errorText}>{lockError}</Text> : null}
+        <Pressable style={styles.button} onPress={unlockWithPin}>
+          <Text style={styles.buttonText}>{t.lockUnlock}</Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
+
+  if (screen === 'settings') {
+    return (
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>{t.settings}</Text>
+          <Pressable onPress={() => setScreen(settingsReturn)}>
+            <Text style={styles.gearText}>‹ {t.settingsBack}</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t.language}</Text>
+          <View style={styles.row}>
+            {(
+              [
+                ['system', t.langSystem],
+                ['en', t.langEn],
+                ['tr', t.langTr],
+              ] as [LanguageChoice, string][]
+            ).map(([choice, label]) => (
+              <Pressable
+                key={choice}
+                style={[styles.langChip, languageChoice === choice && styles.langChipActive]}
+                onPress={() => setLanguage(choice)}>
+                <Text style={languageChoice === choice ? styles.langChipTextActive : styles.chipText}>
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t.childLock}</Text>
+          <Text style={styles.hint}>{lockEnabled ? t.childLockOn : t.childLockOff}</Text>
+          <TextInput
+            style={styles.input}
+            placeholder={t.pinPlaceholder}
+            keyboardType="numeric"
+            secureTextEntry
+            maxLength={8}
+            value={newPin}
+            onChangeText={setNewPin}
+          />
+          <View style={styles.row}>
+            <Pressable style={[styles.button, styles.half]} onPress={saveNewPin}>
+              <Text style={styles.buttonText}>{lockEnabled ? t.changePin : t.setPin}</Text>
+            </Pressable>
+            {lockEnabled ? (
+              <Pressable style={[styles.button, styles.half, styles.danger]} onPress={disableLock}>
+                <Text style={styles.buttonText}>{t.disableLock}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t.account}</Text>
+          <Pressable style={[styles.button, styles.outline]} onPress={logout}>
+            <Text style={styles.outlineText}>{t.signOut}</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{t.about}</Text>
+          <Text style={styles.hint}>{t.aboutText}</Text>
+        </View>
+
+        {message ? <Text style={styles.message}>{message}</Text> : null}
+      </ScrollView>
+    );
+  }
+
   if (screen === 'login') {
     return (
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>Robesma Local</Text>
-        <Text style={styles.subtitle}>
-          Control your Roborock vacuum directly from this phone — no server needed.
-        </Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>{t.appTitle}</Text>
+          <Pressable onPress={() => openSettings('login')}>
+            <Text style={styles.gearText}>⚙</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.subtitle}>{t.loginSubtitle}</Text>
         <TextInput
           style={styles.input}
-          placeholder="Roborock email address"
+          placeholder={t.emailPlaceholder}
           keyboardType="email-address"
           autoCapitalize="none"
           value={email}
@@ -522,76 +874,71 @@ export default function App(): React.JSX.Element {
           }}
         />
         <Pressable style={styles.button} disabled={sendingCode || verifying} onPress={sendCode}>
-          <Text style={styles.buttonText}>{sendingCode ? 'Working…' : 'Send email code'}</Text>
+          <Text style={styles.buttonText}>{sendingCode ? t.working : t.sendEmailCode}</Text>
         </Pressable>
         {codeSent ? (
           <>
             <TextInput
               style={styles.input}
-              placeholder="Code from your email"
+              placeholder={t.codePlaceholder}
               keyboardType="numeric"
               value={code}
               onChangeText={setCode}
             />
             <Pressable style={styles.button} disabled={verifying || sendingCode} onPress={verifyCode}>
-              <Text style={styles.buttonText}>{verifying ? 'Working…' : 'Sign in'}</Text>
+              <Text style={styles.buttonText}>{verifying ? t.working : t.signIn}</Text>
             </Pressable>
           </>
         ) : null}
         {message ? <Text style={styles.message}>{message}</Text> : null}
-        {sendingCode || verifying ? <ActivityIndicator style={styles.spinner} /> : null}
+        {sendingCode || verifying ? (
+          <ActivityIndicator style={styles.spinner} color={palette.primary} />
+        ) : null}
       </ScrollView>
     );
   }
 
   const client = clientRef.current;
+  const selectedMapHasRooms = maps.some(m => m.mapFlag === selectedMapFlag && m.roomCount > 0);
   return (
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.headerRow}>
-        <Text style={styles.title}>Robot Vacuum</Text>
-        <View style={styles.langRow}>
-          <Pressable
-            style={[styles.langChip, language === 'en' && styles.langChipActive]}
-            onPress={() => changeLanguage('en')}>
-            <Text style={language === 'en' ? styles.langChipTextActive : undefined}>EN</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.langChip, language === 'tr' && styles.langChipActive]}
-            onPress={() => changeLanguage('tr')}>
-            <Text style={language === 'tr' ? styles.langChipTextActive : undefined}>TR</Text>
-          </Pressable>
-        </View>
+        <Text style={styles.title}>{t.robotVacuum}</Text>
+        <Pressable onPress={() => openSettings('control')}>
+          <Text style={styles.gearText}>⚙</Text>
+        </Pressable>
       </View>
       <Text style={styles.subtitle}>
         {deviceRef.current?.name ?? 'Roborock'}
-        {status ? ` · ${stateText(status.stateCode)}` : ''}
+        {status ? ` · ${stateText(status.stateCode, language)}` : ''}
         {status?.battery !== null && status?.battery !== undefined
-          ? ` · Battery ${status.battery}%`
+          ? ` · ${t.battery} %${status.battery}`
           : ''}
       </Text>
 
+      <VoiceWave active={listening} levelRef={levelRef} color={palette.wave} />
       <Pressable
         style={[styles.speakButton, listening && styles.speakButtonActive]}
         disabled={busy && !listening}
         onPress={toggleListening}>
-        <Text style={styles.speakButtonText}>{listening ? strings.listening : strings.speak}</Text>
+        <Text style={styles.speakButtonText}>{listening ? t.listening : t.speak}</Text>
       </Pressable>
       {heardText ? (
         <Text style={styles.heard}>
-          {strings.heard}: “{heardText}”
+          {t.heard}: “{heardText}”
         </Text>
       ) : null}
 
       {devices.length > 1 ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Robot</Text>
+          <Text style={styles.sectionTitle}>{t.robot}</Text>
           {devices.map(device => (
             <Pressable
               key={device.duid}
               disabled={busy}
               style={styles.chip}
               onPress={() => chooseDevice(device)}>
-              <Text>
+              <Text style={styles.chipText}>
                 {device.name}
                 {device.duid === deviceRef.current?.duid ? ' ✓' : ''}
               </Text>
@@ -601,9 +948,11 @@ export default function App(): React.JSX.Element {
       ) : null}
 
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Rooms</Text>
+        <Text style={styles.sectionTitle}>{t.rooms}</Text>
         {rooms.length === 0 ? (
-          <Text style={styles.hint}>No rooms on the active map yet. Refresh, or pick another map below.</Text>
+          <Text style={styles.hint}>
+            {maps.length > 1 && selectedMapHasRooms === false ? t.mapNoRooms : t.noRoomsGeneric}
+          </Text>
         ) : null}
         {rooms.map(room =>
           renamingId === room.segmentId ? (
@@ -624,7 +973,7 @@ export default function App(): React.JSX.Element {
                   setRenamingId(null);
                   await refreshAll();
                 }}>
-                <Text style={styles.buttonText}>Save</Text>
+                <Text style={styles.buttonText}>{t.save}</Text>
               </Pressable>
             </View>
           ) : (
@@ -634,7 +983,7 @@ export default function App(): React.JSX.Element {
               style={styles.roomButton}
               onPress={() =>
                 client &&
-                runAction(`Cleaning ${room.name}…`, () => client.cleanRooms([room.segmentId]))
+                runAction(`…`, () => client.cleanRooms([room.segmentId]))
               }
               onLongPress={() => {
                 setRenamingId(room.segmentId);
@@ -644,70 +993,73 @@ export default function App(): React.JSX.Element {
             </Pressable>
           ),
         )}
-        <Text style={styles.hint}>Tap a room to clean it. Long-press to rename it on this phone.</Text>
+        <Text style={styles.hint}>{t.roomsHint}</Text>
       </View>
 
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Cleaning</Text>
+        <Text style={styles.sectionTitle}>{t.cleaning}</Text>
         <Pressable
           style={styles.button}
           disabled={busy || !client}
-          onPress={() => client && runAction('Cleaning the whole house…', () => client.cleanAll())}>
-          <Text style={styles.buttonText}>Clean whole house</Text>
+          onPress={() => client && runAction('…', () => client.cleanAll())}>
+          <Text style={styles.buttonText}>{t.cleanAll}</Text>
         </Pressable>
         <View style={styles.row}>
           <Pressable
             style={[styles.button, styles.half]}
             disabled={busy || !client}
-            onPress={() => client && runAction('Pausing…', () => client.pause())}>
-            <Text style={styles.buttonText}>Pause</Text>
+            onPress={() => client && runAction('…', () => client.pause())}>
+            <Text style={styles.buttonText}>{t.pause}</Text>
           </Pressable>
           <Pressable
             style={[styles.button, styles.half]}
             disabled={busy || !client}
-            onPress={() => client && runAction('Resuming…', () => client.resume())}>
-            <Text style={styles.buttonText}>Resume</Text>
+            onPress={() => client && runAction('…', () => client.resume())}>
+            <Text style={styles.buttonText}>{t.resume}</Text>
           </Pressable>
         </View>
         <View style={styles.row}>
           <Pressable
             style={[styles.button, styles.half]}
             disabled={busy || !client}
-            onPress={() => client && runAction('Returning to dock…', () => client.dock())}>
-            <Text style={styles.buttonText}>Return to dock</Text>
+            onPress={() => client && runAction('…', () => client.dock())}>
+            <Text style={styles.buttonText}>{t.dock}</Text>
           </Pressable>
           <Pressable
             style={[styles.button, styles.half, styles.danger]}
             disabled={busy || !client}
-            onPress={() => client && runAction('Stopping…', () => client.stop())}>
-            <Text style={styles.buttonText}>Stop</Text>
+            onPress={() => client && runAction('…', () => client.stop())}>
+            <Text style={styles.buttonText}>{t.stop}</Text>
           </Pressable>
         </View>
         <Pressable
           style={[styles.button, styles.outline]}
           disabled={busy}
           onPress={() => refreshAll()}>
-          <Text style={styles.outlineText}>Refresh status</Text>
+          <Text style={styles.outlineText}>{t.refresh}</Text>
         </Pressable>
       </View>
 
       {maps.length > 1 ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Maps</Text>
+          <Text style={styles.sectionTitle}>{t.maps}</Text>
           {maps.map((map, index) => (
             <Pressable
               key={map.mapFlag}
               disabled={busy || !client}
-              style={styles.chip}
-              onPress={() =>
-                client &&
-                runAction(`Switching to map ${index + 1}…`, async () => {
-                  await client.setCurrentMap(map.mapFlag);
-                })
-              }>
-              <Text>
-                Map {index + 1}
-                {map.mapFlag === status?.currentMap ? ' · active' : ''}
+              style={[
+                styles.chip,
+                map.mapFlag === selectedMapFlag && styles.chipSelected,
+              ]}
+              onPress={() => {
+                if (map.mapFlag === selectedMapFlag) return;
+                selectedMapFlagRef.current = map.mapFlag;
+                setSelectedMapFlag(map.mapFlag);
+                void refreshAll();
+              }}>
+              <Text style={map.mapFlag === selectedMapFlag ? styles.chipTextSelected : styles.chipText}>
+                {t.mapLabel} {index + 1} · {map.roomCount} {t.roomsWord}
+                {map.current ? ` · ${t.mapActive}` : ''}
               </Text>
             </Pressable>
           ))}
@@ -719,106 +1071,110 @@ export default function App(): React.JSX.Element {
           style={[styles.button, styles.outline]}
           disabled={busy || !client}
           onPress={() =>
-            Alert.alert('Delete map and rescan?', 'The current map will be deleted and the robot will map the home again.', [
-              {text: 'Cancel', style: 'cancel'},
+            Alert.alert(t.remapTitle, t.remapMessage, [
+              {text: t.cancel, style: 'cancel'},
               {
-                text: 'Remap',
+                text: t.remap,
                 style: 'destructive',
-                onPress: () => client && runAction('Starting a new map…', () => client.remap()),
+                onPress: () => client && runAction('…', () => client.remap()),
               },
             ])
           }>
-          <Text style={styles.outlineText}>Remap (delete map + rescan)</Text>
-        </Pressable>
-        <Pressable style={styles.textButton} onPress={logout}>
-          <Text style={styles.hint}>Sign out</Text>
+          <Text style={styles.outlineText}>{t.remap}</Text>
         </Pressable>
       </View>
 
       {message ? <Text style={styles.message}>{message}</Text> : null}
-      {busy ? <ActivityIndicator style={styles.spinner} /> : null}
+      {busy ? <ActivityIndicator style={styles.spinner} color={palette.primary} /> : null}
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {padding: 20, paddingTop: 48, backgroundColor: '#F7FAFC', flexGrow: 1},
-  headerRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-  langRow: {flexDirection: 'row', gap: 6},
-  langChip: {
-    borderWidth: 1,
-    borderColor: '#C2D2D9',
-    borderRadius: 999,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    backgroundColor: '#FFFFFF',
-  },
-  langChipActive: {backgroundColor: '#0F4C63', borderColor: '#0F4C63'},
-  langChipTextActive: {color: '#FFFFFF', fontWeight: 'bold'},
-  title: {fontSize: 28, fontWeight: 'bold', color: '#0F1E26'},
-  subtitle: {fontSize: 15, color: '#41535C', marginTop: 4, marginBottom: 8},
-  speakButton: {
-    backgroundColor: '#0F4C63',
-    borderRadius: 20,
-    paddingVertical: 18,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  speakButtonActive: {backgroundColor: '#1E7F94'},
-  speakButtonText: {color: '#FFFFFF', fontSize: 19, fontWeight: 'bold'},
-  heard: {color: '#0F1E26', marginTop: 10, fontSize: 15},
-  section: {marginTop: 22},
-  sectionTitle: {fontSize: 13, fontWeight: 'bold', letterSpacing: 1, color: '#0F4C63', marginBottom: 8},
-  input: {
-    borderWidth: 1,
-    borderColor: '#C2D2D9',
-    borderRadius: 10,
-    padding: 12,
-    marginTop: 10,
-    backgroundColor: '#FFFFFF',
-    fontSize: 16,
-  },
-  button: {
-    backgroundColor: '#0F4C63',
-    borderRadius: 14,
-    paddingVertical: 13,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  buttonText: {color: '#FFFFFF', fontSize: 16, fontWeight: '600'},
-  danger: {backgroundColor: '#B3261E'},
-  outline: {backgroundColor: 'transparent', borderWidth: 1, borderColor: '#0F4C63'},
-  outlineText: {color: '#0F4C63', fontSize: 16, fontWeight: '600'},
-  half: {flex: 1},
-  row: {flexDirection: 'row', gap: 10},
-  chip: {
-    borderWidth: 1,
-    borderColor: '#C2D2D9',
-    borderRadius: 12,
-    padding: 12,
-    marginTop: 8,
-    backgroundColor: '#FFFFFF',
-  },
-  roomButton: {
-    backgroundColor: '#CBEAF2',
-    borderRadius: 14,
-    paddingVertical: 15,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  roomButtonText: {color: '#05262E', fontSize: 16, fontWeight: '600'},
-  renameRow: {flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8},
-  renameInput: {flex: 1, marginTop: 0},
-  smallButton: {
-    backgroundColor: '#0F4C63',
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-  },
-  textButton: {alignItems: 'center', marginTop: 14},
-  hint: {color: '#41535C', fontSize: 13, marginTop: 8},
-  message: {color: '#0F1E26', marginTop: 16, fontSize: 15},
-  spinner: {marginTop: 14},
-});
+function makeStyles(p: Palette) {
+  return StyleSheet.create({
+    container: {padding: 20, paddingTop: 48, backgroundColor: p.bg, flexGrow: 1},
+    centered: {alignItems: 'center', justifyContent: 'center'},
+    headerRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+    gearText: {fontSize: 24, color: p.subtext, paddingHorizontal: 6},
+    langChip: {
+      borderWidth: 1,
+      borderColor: p.border,
+      borderRadius: 999,
+      paddingVertical: 6,
+      paddingHorizontal: 12,
+      backgroundColor: p.card,
+    },
+    langChipActive: {backgroundColor: p.primary, borderColor: p.primary},
+    langChipTextActive: {color: p.onPrimary, fontWeight: 'bold'},
+    title: {fontSize: 28, fontWeight: 'bold', color: p.text},
+    subtitle: {fontSize: 15, color: p.subtext, marginTop: 4, marginBottom: 8},
+    speakButton: {
+      backgroundColor: p.primary,
+      borderRadius: 20,
+      paddingVertical: 18,
+      alignItems: 'center',
+      marginTop: 6,
+    },
+    speakButtonActive: {backgroundColor: p.wave},
+    speakButtonText: {color: p.onPrimary, fontSize: 19, fontWeight: 'bold'},
+    heard: {color: p.text, marginTop: 10, fontSize: 15},
+    section: {marginTop: 22},
+    sectionTitle: {fontSize: 13, fontWeight: 'bold', letterSpacing: 1, color: p.primary === p.wave ? p.wave : p.primary, marginBottom: 8},
+    input: {
+      borderWidth: 1,
+      borderColor: p.border,
+      borderRadius: 10,
+      padding: 12,
+      marginTop: 10,
+      backgroundColor: p.card,
+      color: p.text,
+      fontSize: 16,
+    },
+    button: {
+      backgroundColor: p.primary,
+      borderRadius: 14,
+      paddingVertical: 13,
+      paddingHorizontal: 16,
+      alignItems: 'center',
+      marginTop: 10,
+    },
+    buttonText: {color: p.onPrimary, fontSize: 16, fontWeight: '600'},
+    danger: {backgroundColor: p.danger},
+    outline: {backgroundColor: 'transparent', borderWidth: 1, borderColor: p.primary},
+    outlineText: {color: p.primary, fontSize: 16, fontWeight: '600'},
+    half: {flex: 1},
+    row: {flexDirection: 'row', gap: 10},
+    chip: {
+      borderWidth: 1,
+      borderColor: p.border,
+      borderRadius: 12,
+      padding: 12,
+      marginTop: 8,
+      backgroundColor: p.card,
+    },
+    chipSelected: {backgroundColor: p.primary, borderColor: p.primary},
+    chipText: {color: p.text},
+    chipTextSelected: {color: p.onPrimary, fontWeight: 'bold'},
+    roomButton: {
+      backgroundColor: p.chipBg,
+      borderRadius: 14,
+      paddingVertical: 15,
+      paddingHorizontal: 16,
+      alignItems: 'center',
+      marginTop: 8,
+    },
+    roomButtonText: {color: p.chipText, fontSize: 16, fontWeight: '600'},
+    renameRow: {flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8},
+    renameInput: {flex: 1, marginTop: 0},
+    smallButton: {
+      backgroundColor: p.primary,
+      borderRadius: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+    },
+    hint: {color: p.subtext, fontSize: 13, marginTop: 8},
+    message: {color: p.text, marginTop: 16, fontSize: 15},
+    errorText: {color: p.danger, marginTop: 10, fontSize: 14, fontWeight: 'bold'},
+    spinner: {marginTop: 14},
+  });
+}

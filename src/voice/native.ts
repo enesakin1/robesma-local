@@ -42,6 +42,18 @@ export function stopSpeaking(): void {
   Voice?.stopSpeaking();
 }
 
+/** Subscribes to microphone level events (0..1). Returns unsubscribe. */
+export function onRmsLevel(callback: (level: number) => void): () => void {
+  if (!Voice) return () => undefined;
+  const emitter = new NativeEventEmitter(Voice);
+  const subscription = emitter.addListener('RobesmaVoiceRms', (event: unknown) => {
+    const db = (event as {db: number}).db;
+    const level = Number.isNaN(db) ? 0 : Math.min(1, Math.max(0, (db + 2) / 12));
+    callback(level);
+  });
+  return () => subscription.remove();
+}
+
 /** Subscribes to partial transcripts. Returns an unsubscribe function. */
 export function onPartialTranscript(callback: (text: string) => void): () => void {
   if (!Voice) return () => undefined;

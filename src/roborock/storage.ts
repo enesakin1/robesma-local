@@ -50,6 +50,45 @@ export async function saveLanguage(language: string): Promise<void> {
   await AsyncStorage.setItem('robesma.lang', language);
 }
 
+const KEY_LOCK_ENABLED = 'robesma.lockEnabled';
+const KEY_LOCK_SALT = 'robesma.lockSalt';
+const KEY_LOCK_HASH = 'robesma.lockHash';
+
+export interface LockState {
+  enabled: boolean;
+  salt: string | null;
+  hash: string | null;
+}
+
+export async function loadLockState(): Promise<LockState> {
+  const [enabled, salt, hash] = await Promise.all([
+    AsyncStorage.getItem(KEY_LOCK_ENABLED),
+    AsyncStorage.getItem(KEY_LOCK_SALT),
+    AsyncStorage.getItem(KEY_LOCK_HASH),
+  ]);
+  return {enabled: enabled === 'true' && !!hash, salt, hash};
+}
+
+export async function saveLockPin(salt: string, hash: string): Promise<void> {
+  await Promise.all([
+    AsyncStorage.setItem(KEY_LOCK_SALT, salt),
+    AsyncStorage.setItem(KEY_LOCK_HASH, hash),
+    AsyncStorage.setItem(KEY_LOCK_ENABLED, 'true'),
+  ]);
+}
+
+export async function setLockEnabled(enabled: boolean): Promise<void> {
+  await AsyncStorage.setItem(KEY_LOCK_ENABLED, enabled ? 'true' : 'false');
+}
+
+export async function clearLock(): Promise<void> {
+  await Promise.all([
+    AsyncStorage.removeItem(KEY_LOCK_ENABLED),
+    AsyncStorage.removeItem(KEY_LOCK_SALT),
+    AsyncStorage.removeItem(KEY_LOCK_HASH),
+  ]);
+}
+
 export async function loadCustomRoomNames(duid: string): Promise<Record<number, string>> {
   const raw = await AsyncStorage.getItem(`${KEY_ROOM_NAMES}.${duid}`);
   if (!raw) return {};

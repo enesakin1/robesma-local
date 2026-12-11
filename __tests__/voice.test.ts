@@ -6,6 +6,9 @@ import {
   parseVoiceCommand,
   type VoiceRoom,
 } from '../src/voice/parser';
+import {hashPin, newPinSalt, verifyPin} from '../src/voice/lock';
+import {stateText} from '../src/roborock/client';
+import {extractSegmentMap} from '../src/roborock/client';
 
 const enRooms: VoiceRoom[] = [
   {segmentId: 17, name: 'Living room'},
@@ -142,5 +145,55 @@ describe('confirmation', () => {
     expect(parseConfirmation('Evet.', 'tr')).toBe('confirm');
     expect(parseConfirmation('Hayır.', 'tr')).toBe('cancel');
     expect(parseConfirmation('onaylamıyorum', 'tr')).toBe('cancel');
+  });
+});
+
+describe('child lock pin hashing', () => {
+  it('verifies the correct pin and rejects wrong ones', () => {
+    const salt = newPinSalt();
+    const hash = hashPin(salt, '1234');
+    expect(verifyPin('1234', salt, hash)).toBe(true);
+    expect(verifyPin('1235', salt, hash)).toBe(false);
+    expect(verifyPin('', salt, hash)).toBe(false);
+  });
+
+  it('same pin with different salts hashes differently', () => {
+    const a = hashPin(newPinSalt(), '1234');
+    const b = hashPin(newPinSalt(), '1234');
+    expect(a).not.toBe(b);
+    expect(a).toHaveLength(64);
+  });
+});
+
+describe('localized state text', () => {
+  it('turkish labels', () => {
+    expect(stateText(5, 'tr')).toBe('Temizlik yapıyor');
+    expect(stateText(8, 'tr')).toBe('Şarj oluyor');
+    expect(stateText(null, 'tr')).toBe('Durum bilinmiyor');
+  });
+
+  it('english labels', () => {
+    expect(stateText(5, 'en')).toBe('Cleaning');
+    expect(stateText(null, 'en')).toBe('Status unknown');
+  });
+});
+
+describe('room mapping parsing formats', () => {
+  it('accepts a JSON string result', () => {
+    expect(extractSegmentMap('[["17","iot-a"],["18","iot-b"]]')).toEqual(
+      new Map([
+        [17, 'iot-a'],
+        [18, 'iot-b'],
+      ]),
+    );
+  });
+
+  it('accepts an object keyed by segment id', () => {
+    expect(extractSegmentMap({'17': 'iot-a', '20': 'iot-c'})).toEqual(
+      new Map([
+        [17, 'iot-a'],
+        [20, 'iot-c'],
+      ]),
+    );
   });
 });

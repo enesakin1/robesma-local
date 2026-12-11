@@ -33,6 +33,18 @@ export interface MapInfo {
   addTime: number | null;
 }
 
+export interface MapDetail {
+  mapFlag: number;
+  roomCount: number;
+  current: boolean;
+}
+
+export interface RoomsPage {
+  rooms: Room[];
+  maps: MapDetail[];
+  mapFlag: number | null;
+}
+
 const CLEANING_STATES = new Set([1, 5, 11, 17, 18, 6301, 6302, 6303, 6304, 6305, 6306, 6307, 6308, 6309]);
 const NO_MAP = 63;
 const COMMAND_TIMEOUT_MS = 10_000;
@@ -58,14 +70,53 @@ const STATE_TEXTS: Record<number, string> = {
   6303: 'Mopping',
 };
 
-export function stateText(code: number | null): string {
-  if (code === null) return 'Status unknown';
+const STATE_TEXTS_TR: Record<number, string> = {
+  0: 'Durum bilinmiyor',
+  1: 'Temizliğe hazırlanıyor',
+  2: 'Şarjdan çıktı',
+  3: 'Boşta',
+  5: 'Temizlik yapıyor',
+  6: 'İstasyona dönüyor',
+  8: 'Şarj oluyor',
+  10: 'Temizlik duraklatıldı',
+  11: 'Nokta temizliği yapıyor',
+  12: 'Hata var',
+  15: 'İstasyona yerleşiyor',
+  17: 'Bölge temizliği yapıyor',
+  18: 'Oda temizliği yapıyor',
+  29: 'Harita oluşturuyor',
+  100: 'Şarj tamamlandı',
+  101: 'Çevrimdışı',
+  6301: 'Temizlik yapıyor',
+  6303: 'Paspaslama yapıyor',
+};
+
+export function stateText(code: number | null, language: 'en' | 'tr' = 'en'): string {
+  if (code === null) return language === 'tr' ? 'Durum bilinmiyor' : 'Status unknown';
+  if (language === 'tr') return STATE_TEXTS_TR[code] ?? 'Bilinmeyen durum';
   return STATE_TEXTS[code] ?? 'Unknown status';
 }
 
 /** Mirrors the library's segment-map extraction (flat pair or list of pairs). */
-export function extractSegmentMap(response: unknown): Map<number, string> {
+export function extractSegmentMap(input: unknown): Map<number, string> {
   const map = new Map<number, string>();
+  let response: unknown = input;
+  if (typeof response === 'string') {
+    try {
+      response = JSON.parse(response);
+    } catch {
+      return map;
+    }
+  }
+  if (response && !Array.isArray(response) && typeof response === 'object') {
+    for (const [key, value] of Object.entries(response as Record<string, unknown>)) {
+      const segmentId = Number(key);
+      if (Number.isFinite(segmentId) && !Number.isNaN(segmentId)) {
+        map.set(segmentId, String(value));
+      }
+    }
+    return map;
+  }
   if (!Array.isArray(response)) return map;
   if (response.length === 2 && !Array.isArray(response[0])) {
     map.set(Number(response[0]), String(response[1]));
@@ -252,7 +303,7 @@ export class RoborockClient {
     };
   }
 
-  async getRooms(): Promise<Room[]> {
+  private async fetchRoomsRaw(): Promise<Room[]> {
     const result = await this.command('get_room_mapping');
     const segments = extractSegmentMap(result);
     return Array.from(segments.entries())
@@ -261,6 +312,94 @@ export class RoborockClient {
         name: this.roomNames.get(iotId) ?? `Room ${segmentId}`,
       }))
       .sort((a, b) => a.segmentId - b.segmentId);
+  }
+
+  async getRooms(): Promise<Room[]> {
+    const direct = await this.fetchRoomsRaw();
+    if (direct.length > 0) return direct;
+    const page = await this.getRoomsPage(null, null).catch(() => null);
+    return page?.rooms ?? direct;
+  }
+
+  /**
+   * Rooms of the requested/active map plus per-map summaries. When the
+   * active map has no rooms (e.g. a fresh second map), every map is read
+   * (switching the active map and restoring it afterwards) and the richest
+   * map wins, mirroring the backend behaviour.
+   */
+  async getRoomsPage(
+    originalFlag: number | null,
+    requestedFlag: number | null,
+  ): Promise<RoomsPage> {
+    const maps = await this.getMaps().catch(() => [] as MapInfo[]);
+    const flags = maps.map(m => m.mapFlag);
+    const direct = await this.fetchRoomsRaw().catch(() => [] as Room[]);
+
+    if (flags.length <= 1 && requestedFlag === null && direct.length > 0) {
+      return {
+        rooms: direct,
+        mapFlag: originalFlag,
+        maps: flags.map(flag => ({
+          mapFlag: flag,
+          roomCount: direct.length,
+          current: flag === originalFlag,
+        })),
+      };
+    }
+
+    const byFlag = new Map<number, Room[]>();
+    if (originalFlag !== null) byFlag.set(originalFlag, direct);
+    const ordered = flags.filter(f => f !== originalFlag);
+    if (originalFlag !== null && flags.includes(originalFlag)) ordered.push(originalFlag);
+    for (const flag of ordered) {
+      if (flag === originalFlag) continue;
+      try {
+        await this.setCurrentMap(flag);
+        byFlag.set(flag, await this.fetchRoomsRaw().catch(() => []));
+      } catch {
+        byFlag.set(flag, []);
+      }
+    }
+    if (originalFlag !== null && flags.includes(originalFlag)) {
+      try {
+        await this.setCurrentMap(originalFlag);
+      } catch {
+        // Best-effort restore; the next refresh reads the real state again.
+      }
+    }
+
+    const summaries = flags.map(flag => ({
+      mapFlag: flag,
+      roomCount: byFlag.get(flag)?.length ?? 0,
+      current: flag === originalFlag,
+    }));
+
+    let chosen: number | null = null;
+    if (requestedFlag !== null && byFlag.has(requestedFlag)) {
+      chosen = requestedFlag;
+    } else if (originalFlag !== null && (byFlag.get(originalFlag)?.length ?? 0) > 0) {
+      chosen = originalFlag;
+    } else {
+      let bestCount = 0;
+      for (const summary of summaries) {
+        const count = byFlag.get(summary.mapFlag)?.length ?? 0;
+        const addTime = maps.find(m => m.mapFlag === summary.mapFlag)?.addTime ?? 0;
+        const bestAddTime =
+          chosen !== null
+            ? (maps.find(m => m.mapFlag === chosen)?.addTime ?? 0)
+            : 0;
+        if (count > bestCount || (count === bestCount && count > 0 && addTime > bestAddTime)) {
+          bestCount = count;
+          chosen = summary.mapFlag;
+        }
+      }
+    }
+
+    return {
+      rooms: chosen !== null ? (byFlag.get(chosen) ?? []) : direct,
+      mapFlag: chosen ?? originalFlag,
+      maps: summaries,
+    };
   }
 
   async getMaps(): Promise<MapInfo[]> {
