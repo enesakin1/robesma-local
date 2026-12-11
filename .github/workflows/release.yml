@@ -27,9 +27,10 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-37" "build-tools;37.0.0"
       - run: npm ci
       # Optional: add KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_PASSWORD /
       # KEY_ALIAS repo secrets to sign with the real release key. Without
