@@ -5,14 +5,40 @@ this app: sign in with the code emailed by Roborock, and talk to the vacuum
 over Roborock's cloud MQTT — **no backend server to run, host or pay for**.
 Everything (login session, device choice, room names) stays on your phone.
 
-This is the sibling of the main Robesma project (Kotlin app + FastAPI
-backend): same job, different architecture. Use this repo if you don't want
-to set up a server.
-
 ```
 [This app] --HTTPS login--> Roborock cloud ( REST )
 [This app] --MQTTS + AES--> Roborock cloud ( MQTT ) --> [your vacuum]
 ```
+
+## Which Robesma should I use?
+
+Two apps, same job — voice/button control for V1 Roborock vacuums:
+
+|  | **[Robesma](https://github.com/enesakin1/robesma)** | **Robesma Local** (this repo) |
+|---|---|---|
+| Server to run | Yes — small backend on a free VM | None |
+| Command path | app → your backend → Roborock cloud | app → Roborock cloud directly |
+| Login session stored | Encrypted on your server | On the phone only |
+| Stack | Kotlin Android + FastAPI backend | React Native (TypeScript), no backend |
+| Pick this if | you want a thin phone app and a server you control | you don't want to host or maintain a server |
+
+## Requirements
+
+- **Phone:** Android 7.0 (API 24) or newer. For voice, the Google app with
+  English (`en-US`) and/or Turkish (`tr-TR`) speech language packs installed —
+  every voice command also exists as a button.
+- **Robot:** a Roborock vacuum on the V1 protocol (`pv = "1.0"`, list below)
+  with internet access (commands travel over Roborock's cloud), plus a
+  Roborock account (sign-in uses an emailed code).
+- **Build from source:** Node 22+, JDK 17, Android SDK 37.
+
+## Install
+
+Download the APK from [Releases](https://github.com/enesakin1/robesma-local/releases)
+and install it on the phone (sideload: allow installs from your browser/files
+app), then sign in with the emailed code. Note: the first properly-signed
+release cannot be installed over old debug-signed builds — uninstall those
+first.
 
 ## What it does
 
@@ -36,8 +62,8 @@ devices (Dyad/Zeo).
 
 ## Build and run
 
-Requires Node 22+, JDK 17, Android SDK (platform 34+), and for iOS a Mac
-with Xcode.
+Requires Node 22+, JDK 17, Android SDK platform 37, and for iOS a Mac with
+Xcode.
 
 ```bash
 npm install
@@ -91,8 +117,8 @@ only. Nothing is sent anywhere except Roborock's own cloud.
 - Voice control works through Android's built-in speech recognition and
   text-to-speech (toogle EN/TR in the header); recogniser quality depends
   on the Google app's language pack for your language.
-- On-device verification (real login + cleaning) is still pending for this
-  build; please report issues with the exact error shown on screen.
+- Automated tests run against protocol fixtures and a mocked cloud, never a
+  physical robot; please report issues with the exact error shown on screen.
 
 ## License
 
