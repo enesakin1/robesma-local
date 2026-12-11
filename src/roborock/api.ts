@@ -78,6 +78,11 @@ export function hawkAuthorization(
   return `Hawk id="${rriot.u}",s="${rriot.s}",ts="${timestamp}",nonce="${nonce}",mac="${mac}"`;
 }
 
+/** Basic email shape check (mirrors the backend's validator). */
+export function isValidEmailBasic(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
 export class RoborockApi {
   private iotInfo: IotLoginInfo | null = null;
   private baseUrls: string[] = [...BASE_URLS];

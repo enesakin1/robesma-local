@@ -70,8 +70,14 @@ export class MqttLiteClient {
 
   constructor(private readonly options: MqttOptions) {}
 
+  isConnected(): boolean {
+    return this.socket !== null && !this.closed;
+  }
+
   async connect(): Promise<void> {
-    if (this.socket) return;
+    if (this.isConnected()) return;
+    this.closed = false;
+    this.socket = null;
     // Required lazily: the native module is unavailable under Jest/node.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const TcpSockets = require('react-native-tcp-socket');
@@ -89,6 +95,7 @@ export class MqttLiteClient {
     });
     socket.on('error', (err: unknown) => this.fail(err instanceof Error ? err : new Error(String(err))));
     socket.on('close', () => {
+      this.socket = null;
       if (!this.closed) this.fail(new Error('MQTT connection closed'));
     });
 
@@ -121,7 +128,7 @@ export class MqttLiteClient {
   }
 
   async subscribe(topic: string): Promise<void> {
-    if (!this.socket) throw new Error('MQTT not connected');
+    if (!this.isConnected() || !this.socket) throw new Error('Socket is closed');
     const id = this.nextPacketId();
     const body = concat([
       new Uint8Array([(id >> 8) & 0xff, id & 0xff]),
@@ -139,9 +146,14 @@ export class MqttLiteClient {
   }
 
   publish(topic: string, payload: Uint8Array): void {
-    if (!this.socket) throw new Error('MQTT not connected');
+    if (!this.isConnected() || !this.socket) throw new Error('Socket is closed');
     const body = concat([encodeString(topic), payload]);
-    this.socket.write(packet(0x30, body));
+    try {
+      this.socket.write(packet(0x30, body));
+    } catch (error) {
+      this.fail(error instanceof Error ? error : new Error('Socket is closed'));
+      throw error instanceof Error ? error : new Error('Socket is closed');
+    }
   }
 
   close(): void {
@@ -168,6 +180,7 @@ export class MqttLiteClient {
   }
 
   private fail(error: Error) {
+    this.socket = null;
     const resolvers = this.connectResolvers;
     this.connectResolvers = [];
     resolvers.forEach(r => r.reject(error));

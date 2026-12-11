@@ -16,7 +16,7 @@ import {
   encodeFrame,
 } from '../src/roborock/protocol';
 import {extractSegmentMap} from '../src/roborock/client';
-import {hawkAuthorization, RoborockApi} from '../src/roborock/api';
+import {hawkAuthorization, isValidEmailBasic, RoborockApi} from '../src/roborock/api';
 
 // Vectors generated with python-roborock 7.13.0 (pinned) for
 // local_key="test-local-key-16", timestamp=1737374400.
@@ -124,6 +124,22 @@ describe('hawk authorization', () => {
       {timestamp: 1737374400, nonce: 'abc12345'},
     );
     expect(header).toMatch(/^Hawk id="12345",s="sess",ts="1737374400",nonce="abc12345",mac="[A-Za-z0-9+/=]+"$/);
+  });
+});
+
+describe('basic email validation', () => {
+  it('accepts normal addresses', () => {
+    expect(isValidEmailBasic('esma95703@gmail.com')).toBe(true);
+    expect(isValidEmailBasic('a.b+tag@example.co.uk')).toBe(true);
+    expect(isValidEmailBasic('  padded@example.com  ')).toBe(true);
+  });
+
+  it('rejects missing parts and spaces', () => {
+    expect(isValidEmailBasic('')).toBe(false);
+    expect(isValidEmailBasic('no-at-sign')).toBe(false);
+    expect(isValidEmailBasic('a@b')).toBe(false);
+    expect(isValidEmailBasic('a b@c.com')).toBe(false);
+    expect(isValidEmailBasic('@example.com')).toBe(false);
   });
 });
 

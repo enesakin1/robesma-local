@@ -9,9 +9,10 @@ import {
   Text,
   TextInput,
   useColorScheme,
+  Vibration,
   View,
 } from 'react-native';
-import {RoborockApi, type UserData, type VacuumDevice} from './src/roborock/api';
+import {isValidEmailBasic, RoborockApi, type UserData, type VacuumDevice} from './src/roborock/api';
 import {
   RoborockClient,
   stateText,
@@ -65,6 +66,7 @@ const STRINGS = {
     working: 'Working…',
     codeSent: 'Code sent. Check your email inbox.',
     enterEmailFirst: 'Enter your Roborock email address first.',
+    invalidEmail: 'That does not look like a valid email address.',
     enterEmailForCode: 'Enter your email address first, then request a code.',
     loading: 'Opening Robesma…',
     lockTitle: 'Child lock on',
@@ -149,6 +151,7 @@ const STRINGS = {
     working: 'Çalışıyor…',
     codeSent: 'Kod gönderildi. E-postanızı kontrol edin.',
     enterEmailFirst: 'Önce Roborock e-posta adresinizi yazın.',
+    invalidEmail: 'Geçerli bir e-posta adresi girin.',
     enterEmailForCode: 'Önce e-posta adresinizi yazın, sonra kod isteyin.',
     loading: 'Robesma açılıyor…',
     lockTitle: 'Çocuk kilidi açık',
@@ -256,6 +259,15 @@ function joinNames(names: string[], language: VoiceLanguage): string {
   if (names.length === 1) return names[0];
   if (names.length === 2) return `${names[0]} ${conjunction} ${names[1]}`;
   return `${names.slice(0, -1).join(', ')} ${conjunction} ${names[names.length - 1]}`;
+}
+
+/** Short tactile feedback so a press visibly registers. */
+function buzz(): void {
+  try {
+    Vibration.vibrate(12);
+  } catch {
+    // Haptics are best-effort.
+  }
 }
 
 export default function App(): React.JSX.Element {
@@ -476,6 +488,11 @@ export default function App(): React.JSX.Element {
       setMessage(t.enterEmailFirst);
       return;
     }
+    if (!isValidEmailBasic(trimmed)) {
+      setMessage(t.invalidEmail);
+      return;
+    }
+    buzz();
     setSendingCode(true);
     setMessage('');
     try {
@@ -495,6 +512,11 @@ export default function App(): React.JSX.Element {
       setMessage(t.enterEmailForCode);
       return;
     }
+    if (!isValidEmailBasic(email.trim())) {
+      setMessage(t.invalidEmail);
+      return;
+    }
+    buzz();
     if (!apiRef.current) return;
     setVerifying(true);
     setMessage('');
@@ -510,6 +532,7 @@ export default function App(): React.JSX.Element {
   };
 
   const runAction = async (label: string, action: () => Promise<void>, successText?: string) => {
+    buzz();
     setBusy(true);
     setMessage(label);
     try {
@@ -670,6 +693,7 @@ export default function App(): React.JSX.Element {
   );
 
   const toggleListening = useCallback(async () => {
+    buzz();
     if (listeningRef.current) {
       stopListening();
       return;
@@ -918,6 +942,7 @@ export default function App(): React.JSX.Element {
 
       <VoiceWave active={listening} levelRef={levelRef} color={palette.wave} />
       <Pressable
+        android_ripple={{color: palette.wave}}
         style={[styles.speakButton, listening && styles.speakButtonActive]}
         disabled={busy && !listening}
         onPress={toggleListening}>
@@ -980,6 +1005,7 @@ export default function App(): React.JSX.Element {
             <Pressable
               key={room.segmentId}
               disabled={busy}
+              android_ripple={{color: palette.primary}}
               style={styles.roomButton}
               onPress={() =>
                 client &&

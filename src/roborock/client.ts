@@ -192,6 +192,15 @@ export class RoborockClient {
   }
 
   private async ensureConnected(): Promise<void> {
+    if (this.mqtt && !this.mqtt.isConnected()) {
+      try {
+        this.mqtt.close();
+      } catch {
+        // ignore
+      }
+      this.mqtt = null;
+      this.connectPromise = null;
+    }
     if (this.mqtt) return;
     if (this.connectPromise) return this.connectPromise;
     this.connectPromise = (async () => {
@@ -205,6 +214,16 @@ export class RoborockClient {
         username: this.mqttUsername,
         password: this.mqttPassword,
         onMessage: (_topic, payload) => this.onMqttPayload(payload),
+        onClose: () => {
+          // Dead socket: forget it so the next command reconnects cleanly
+          // instead of failing with "Socket is closed" forever.
+          this.mqtt = null;
+          this.connectPromise = null;
+          for (const pending of this.pending.values()) {
+            pending.reject(new Error('Socket is closed'));
+          }
+          this.pending.clear();
+        },
       });
       await this.mqtt.connect();
       await this.mqtt.subscribe(this.subscribeTopic);
@@ -249,6 +268,21 @@ export class RoborockClient {
   }
 
   async command(method: string, params?: unknown): Promise<unknown> {
+    try {
+      return await this.sendOnce(method, params);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const looksLikeSocketFailure =
+        /socket|closed|timed out|not connected/i.test(message);
+      if (!looksLikeSocketFailure) throw error;
+      // One fresh-connection retry: a half-dead socket must not poison
+      // every subsequent command.
+      this.disconnect();
+      return this.sendOnce(method, params);
+    }
+  }
+
+  private async sendOnce(method: string, params?: unknown): Promise<unknown> {
     await this.ensureConnected();
     const requestId = this.nextRequestId();
     const timestamp = Math.floor(Date.now() / 1000);
@@ -333,7 +367,7 @@ export class RoborockClient {
   ): Promise<RoomsPage> {
     const maps = await this.getMaps().catch(() => [] as MapInfo[]);
     const flags = maps.map(m => m.mapFlag);
-    const direct = await this.fetchRoomsRaw().catch(() => [] as Room[]);
+    const direct = await this.fetchRoomsRaw();
 
     if (flags.length <= 1 && requestedFlag === null && direct.length > 0) {
       return {
