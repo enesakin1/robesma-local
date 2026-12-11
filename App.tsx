@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
+  NativeModules,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,14 +15,89 @@ import {RoborockClient, stateText, type MapInfo, type RobotStatus, type Room} fr
 import {
   clearSession,
   loadCustomRoomNames,
+  loadLanguage,
   loadSelectedDuid,
   loadSession,
   saveCustomRoomName,
+  saveLanguage,
   saveSelectedDuid,
   saveSession,
 } from './src/roborock/storage';
+import {
+  ensureMicrophonePermission,
+  onPartialTranscript,
+  speak as speakNative,
+  startListening,
+  stopListening,
+  stopSpeaking,
+} from './src/voice/native';
+import {
+  normalizeLanguage,
+  parseConfirmation,
+  parseVoiceCommand,
+  type VoiceLanguage,
+} from './src/voice/parser';
 
 type Screen = 'login' | 'control';
+
+const VOICE_STRINGS = {
+  en: {
+    speak: '🎙 Speak',
+    listening: 'Listening… tap to cancel',
+    heard: 'Heard',
+    permissionDenied: 'Microphone permission denied. You can still use the buttons.',
+    noMatch: 'I could not understand you. Please try again or use the buttons.',
+    voiceError: 'Could not hear you. Please try again.',
+    confirmRemap: 'Say yes to delete the map and remap. Say no to cancel.',
+    confirmRetry: 'I did not understand. Say yes to confirm, no to cancel.',
+    confirmCancelled: 'Cancelled.',
+    confirmFailed: 'I could not get your confirmation. Nothing was done.',
+    chooseRoom: 'Which room?',
+    unknownRoom: 'I do not know that name. Please pick the room.',
+    unknownCommand: 'I did not understand that command.',
+    unknownExclusion: 'I did not understand which room to exclude.',
+    noRoomsLeft: 'No rooms are left after excluding that room.',
+    cleaningRooms: 'Cleaning',
+    cleaningAll: 'Cleaning the whole house.',
+    dockDone: 'Returning to the dock.',
+    pauseDone: 'Cleaning paused.',
+    resumeDone: 'Resuming cleaning.',
+    stopDone: 'Cleaning stopped.',
+    batteryUnknown: 'Could not read the battery level.',
+  },
+  tr: {
+    speak: '🎙 Konuş',
+    listening: 'Dinliyorum… iptal için dokunun',
+    heard: 'Duyduğum',
+    permissionDenied: 'Mikrofon izni verilmedi. Düğmeleri kullanabilirsiniz.',
+    noMatch: 'Sizi anlayamadım. Tekrar söyleyin veya düğmeleri kullanın.',
+    voiceError: 'Ses alınamadı. Tekrar deneyin.',
+    confirmRemap: 'Haritayı silip yeniden haritalandırmak için evet deyin. Vazgeçmek için hayır deyin.',
+    confirmRetry: 'Anlayamadım. Onaylamak için evet, vazgeçmek için hayır deyin.',
+    confirmCancelled: 'İptal edildi.',
+    confirmFailed: 'Onay alamadım. İşlem yapılmadı.',
+    chooseRoom: 'Hangi oda?',
+    unknownRoom: 'Bu adı bilmiyorum. Lütfen listeden odayı seçin.',
+    unknownCommand: 'Bu komutu anlayamadım.',
+    unknownExclusion: 'Hangi odayı hariç tutacağınızı anlayamadım.',
+    noRoomsLeft: 'Hariç tutulan odadan sonra temizlenecek oda kalmadı.',
+    cleaningRooms: 'Temizleniyor',
+    cleaningAll: 'Tüm ev temizleniyor.',
+    dockDone: 'Robot istasyona dönüyor.',
+    pauseDone: 'Temizlik duraklatıldı.',
+    resumeDone: 'Temizliğe devam ediliyor.',
+    stopDone: 'Temizlik durduruldu.',
+    batteryUnknown: 'Pil bilgisi alınamadı.',
+  },
+} as const;
+
+function joinNames(names: string[], language: VoiceLanguage): string {
+  const conjunction = language === 'tr' ? 've' : 'and';
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} ${conjunction} ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} ${conjunction} ${names[names.length - 1]}`;
+}
 
 export default function App(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>('login');
@@ -36,11 +112,33 @@ export default function App(): React.JSX.Element {
   const [devices, setDevices] = useState<VacuumDevice[]>([]);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [language, setLanguage] = useState<VoiceLanguage>(() =>
+    normalizeLanguage(NativeModules.I18nManager?.localeIdentifier),
+  );
+  const [listening, setListening] = useState(false);
+  const [heardText, setHeardText] = useState('');
 
   const clientRef = useRef<RoborockClient | null>(null);
   const apiRef = useRef<RoborockApi | null>(null);
   const deviceRef = useRef<VacuumDevice | null>(null);
   const userDataRef = useRef<UserData | null>(null);
+  const listeningRef = useRef(false);
+  const languageRef = useRef(language);
+  const roomsRef = useRef<Room[]>([]);
+  const busyRef = useRef(false);
+
+  languageRef.current = language;
+  roomsRef.current = rooms;
+  busyRef.current = busy;
+
+  const strings = VOICE_STRINGS[language];
+
+  const speak = useCallback(async (text: string) => {
+    // Never talk over an open microphone: the recogniser would hear the
+    // app's own voice and could treat it as a command.
+    if (listeningRef.current || !text) return;
+    await speakNative(text, languageRef.current === 'tr' ? 'tr-TR' : 'en-US');
+  }, []);
 
   const refreshAll = useCallback(async () => {
     const client = clientRef.current;
@@ -94,6 +192,10 @@ export default function App(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      const savedLanguage = await loadLanguage();
+      if (savedLanguage === 'en' || savedLanguage === 'tr') {
+        setLanguage(savedLanguage);
+      }
       const session = await loadSession();
       if (!session || cancelled) return;
       try {
@@ -110,6 +212,19 @@ export default function App(): React.JSX.Element {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = onPartialTranscript(text => {
+      if (listeningRef.current) setHeardText(text);
+    });
+    return unsubscribe;
+  }, []);
+
+  const changeLanguage = async (next: VoiceLanguage) => {
+    setLanguage(next);
+    languageRef.current = next;
+    await saveLanguage(next);
+  };
 
   const sendCode = async () => {
     const trimmed = email.trim();
@@ -146,19 +261,202 @@ export default function App(): React.JSX.Element {
     }
   };
 
-  const runAction = async (label: string, action: () => Promise<void>) => {
+  const runAction = async (label: string, action: () => Promise<void>, successText?: string) => {
     setBusy(true);
     setMessage(label);
     try {
       await action();
-      setMessage('Done.');
+      setMessage(successText ?? 'Done.');
+      if (successText) void speak(successText);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      const text = error instanceof Error ? error.message : String(error);
+      setMessage(text);
+      void speak(text);
     } finally {
       setBusy(false);
       await refreshAll();
     }
   };
+
+  // ------------------------------------------------------------ voice handling
+
+  const listenOnce = useCallback(async (): Promise<string> => {
+    stopSpeaking();
+    // Give the audio route a moment after silencing TTS (echo guard).
+    await new Promise<void>(resolve => setTimeout(() => resolve(), 280));
+    listeningRef.current = true;
+    setListening(true);
+    try {
+      return await startListening(languageRef.current === 'tr' ? 'tr-TR' : 'en-US');
+    } finally {
+      listeningRef.current = false;
+      setListening(false);
+    }
+  }, []);
+
+  const askConfirmation = useCallback(
+    async (onConfirm: () => Promise<void>): Promise<void> => {
+      const t = VOICE_STRINGS[languageRef.current];
+      await speak(t.confirmRemap);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let transcript = '';
+        try {
+          transcript = await listenOnce();
+        } catch {
+          break;
+        }
+        setHeardText(transcript);
+        const answer = parseConfirmation(transcript, languageRef.current);
+        if (answer === 'confirm') {
+          await onConfirm();
+          return;
+        }
+        if (answer === 'cancel') {
+          setMessage(t.confirmCancelled);
+          void speak(t.confirmCancelled);
+          return;
+        }
+        setMessage(t.confirmRetry);
+        await speak(t.confirmRetry);
+      }
+      setMessage(t.confirmFailed);
+      void speak(t.confirmFailed);
+    },
+    [listenOnce, speak],
+  );
+
+  const handleTranscript = useCallback(
+    async (transcript: string) => {
+      const client = clientRef.current;
+      if (!client) return;
+      const t = VOICE_STRINGS[languageRef.current];
+      const lang = languageRef.current;
+      const command = parseVoiceCommand(transcript, roomsRef.current, lang);
+
+      switch (command.type) {
+        case 'cleanAll':
+          await runAction('…', () => client.cleanAll(), t.cleaningAll);
+          break;
+        case 'cleanRooms':
+          await runAction(
+            '…',
+            () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
+            `${t.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+          );
+          break;
+        case 'cleanAllExcept':
+          await runAction(
+            '…',
+            () => client.cleanRooms(command.rooms.map(r => r.segmentId)),
+            `${t.cleaningRooms} ${joinNames(command.rooms.map(r => r.name), lang)}.`,
+          );
+          break;
+        case 'dock':
+          await runAction('…', () => client.dock(), t.dockDone);
+          break;
+        case 'pause':
+          await runAction('…', () => client.pause(), t.pauseDone);
+          break;
+        case 'resume':
+          await runAction('…', () => client.resume(), t.resumeDone);
+          break;
+        case 'stop':
+          await runAction('…', () => client.stop(), t.stopDone);
+          break;
+        case 'speakBattery': {
+          const fresh = await client.getStatus().catch(() => null);
+          setStatus(fresh ?? status);
+          const text =
+            fresh?.battery !== null && fresh?.battery !== undefined
+              ? `${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
+              : t.batteryUnknown;
+          setMessage(text);
+          void speak(text);
+          break;
+        }
+        case 'speakStatus': {
+          const fresh = await client.getStatus().catch(() => null);
+          if (fresh) setStatus(fresh);
+          const text = `${stateText(fresh?.stateCode ?? status?.stateCode ?? null)}${
+            fresh?.battery !== null && fresh?.battery !== undefined
+              ? ` ${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
+              : '.'
+          }`;
+          setMessage(text);
+          void speak(text);
+          break;
+        }
+        case 'remap':
+          await askConfirmation(() =>
+            runAction('…', () => client.remap(), lang === 'tr' ? 'Harita yeniden oluşturuluyor.' : 'Remapping started.'),
+          );
+          break;
+        case 'ambiguousRooms':
+        case 'unknownRoom': {
+          void speak(t.chooseRoom);
+          const candidates = command.type === 'ambiguousRooms' ? command.candidates : roomsRef.current;
+          Alert.alert(
+            t.chooseRoom,
+            undefined,
+            candidates.map(room => ({
+              text: room.name,
+              onPress: () =>
+                client &&
+                runAction('…', () => client.cleanRooms([room.segmentId]), `${t.cleaningRooms} ${room.name}.`),
+            })),
+          );
+          break;
+        }
+        case 'unknownExclusion':
+          setMessage(t.unknownExclusion);
+          void speak(t.unknownExclusion);
+          break;
+        case 'noRoomsToClean':
+          setMessage(t.noRoomsLeft);
+          void speak(t.noRoomsLeft);
+          break;
+        default:
+          setMessage(t.unknownCommand);
+          void speak(t.unknownCommand);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [askConfirmation, runAction, speak],
+  );
+
+  const toggleListening = useCallback(async () => {
+    if (listeningRef.current) {
+      stopListening();
+      return;
+    }
+    if (busyRef.current) return;
+    stopSpeaking();
+    const granted = await ensureMicrophonePermission();
+    if (!granted) {
+      const text = VOICE_STRINGS[languageRef.current].permissionDenied;
+      setMessage(text);
+      void speak(text);
+      return;
+    }
+    setHeardText('');
+    try {
+      const transcript = await listenOnce();
+      setHeardText(transcript);
+      await handleTranscript(transcript);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error);
+      const text =
+        code.includes('ERROR_NO_MATCH') || code.includes('ERROR_SPEECH_TIMEOUT')
+          ? VOICE_STRINGS[languageRef.current].noMatch
+          : code === 'CANCELLED'
+            ? ''
+            : VOICE_STRINGS[languageRef.current].voiceError;
+      if (text) {
+        setMessage(text);
+        void speak(text);
+      }
+    }
+  }, [handleTranscript, listenOnce, speak]);
 
   const chooseDevice = async (device: VacuumDevice) => {
     const userData = userDataRef.current;
@@ -233,7 +531,21 @@ export default function App(): React.JSX.Element {
   const client = clientRef.current;
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.title}>Robot Vacuum</Text>
+      <View style={styles.headerRow}>
+        <Text style={styles.title}>Robot Vacuum</Text>
+        <View style={styles.langRow}>
+          <Pressable
+            style={[styles.langChip, language === 'en' && styles.langChipActive]}
+            onPress={() => changeLanguage('en')}>
+            <Text style={language === 'en' ? styles.langChipTextActive : undefined}>EN</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.langChip, language === 'tr' && styles.langChipActive]}
+            onPress={() => changeLanguage('tr')}>
+            <Text style={language === 'tr' ? styles.langChipTextActive : undefined}>TR</Text>
+          </Pressable>
+        </View>
+      </View>
       <Text style={styles.subtitle}>
         {deviceRef.current?.name ?? 'Roborock'}
         {status ? ` · ${stateText(status.stateCode)}` : ''}
@@ -241,6 +553,18 @@ export default function App(): React.JSX.Element {
           ? ` · Battery ${status.battery}%`
           : ''}
       </Text>
+
+      <Pressable
+        style={[styles.speakButton, listening && styles.speakButtonActive]}
+        disabled={busy && !listening}
+        onPress={toggleListening}>
+        <Text style={styles.speakButtonText}>{listening ? strings.listening : strings.speak}</Text>
+      </Pressable>
+      {heardText ? (
+        <Text style={styles.heard}>
+          {strings.heard}: “{heardText}”
+        </Text>
+      ) : null}
 
       {devices.length > 1 ? (
         <View style={styles.section}>
@@ -403,8 +727,30 @@ export default function App(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   container: {padding: 20, paddingTop: 48, backgroundColor: '#F7FAFC', flexGrow: 1},
+  headerRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  langRow: {flexDirection: 'row', gap: 6},
+  langChip: {
+    borderWidth: 1,
+    borderColor: '#C2D2D9',
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    backgroundColor: '#FFFFFF',
+  },
+  langChipActive: {backgroundColor: '#0F4C63', borderColor: '#0F4C63'},
+  langChipTextActive: {color: '#FFFFFF', fontWeight: 'bold'},
   title: {fontSize: 28, fontWeight: 'bold', color: '#0F1E26'},
   subtitle: {fontSize: 15, color: '#41535C', marginTop: 4, marginBottom: 8},
+  speakButton: {
+    backgroundColor: '#0F4C63',
+    borderRadius: 20,
+    paddingVertical: 18,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  speakButtonActive: {backgroundColor: '#1E7F94'},
+  speakButtonText: {color: '#FFFFFF', fontSize: 19, fontWeight: 'bold'},
+  heard: {color: '#0F1E26', marginTop: 10, fontSize: 15},
   section: {marginTop: 22},
   sectionTitle: {fontSize: 13, fontWeight: 'bold', letterSpacing: 1, color: '#0F4C63', marginBottom: 8},
   input: {

@@ -71,8 +71,9 @@ only. Nothing is sent anywhere except Roborock's own cloud.
   change can break it until the port is updated.
 - The LAN-local channel of `python-roborock` is not implemented; commands
   go over the cloud MQTT connection, so the robot needs internet access.
-- Voice control is not included in this build (buttons only); see the main
-  Robesma repo for the voice-first Kotlin app.
+- Voice control works through Android's built-in speech recognition and
+  text-to-speech (toogle EN/TR in the header); recogniser quality depends
+  on the Google app's language pack for your language.
 - On-device verification (real login + cleaning) is still pending for this
   build; please report issues with the exact error shown on screen.
 

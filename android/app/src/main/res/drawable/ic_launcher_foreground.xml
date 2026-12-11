@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Voice waves emanating to the right of the robot (amber: Local edition) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M70.1,35.9 A27,27 0 0 1 70.1,72.1"
+        android:strokeWidth="4.5"
+        android:strokeColor="#FFC857"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M74.5,31.9 A33,33 0 0 1 74.5,76.1"
+        android:strokeWidth="4.5"
+        android:strokeColor="#FFC857"
+        android:strokeLineCap="round" />
+
+    <!-- Side brushes peeking out at the bottom -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M37,66 L31,72"
+        android:strokeWidth="3.5"
+        android:strokeColor="#DEDAFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M63,66 L69,72"
+        android:strokeWidth="3.5"
+        android:strokeColor="#DEDAFF"
+        android:strokeLineCap="round" />
+
+    <!-- Robot body seen from above -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,54 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0" />
+
+    <!-- LiDAR turret with its sensor eye -->
+    <path
+        android:fillColor="#2A2A72"
+        android:pathData="M41.5,41 a8.5,8.5 0 1,0 17,0 a8.5,8.5 0 1,0 -17,0" />
+    <path
+        android:fillColor="#FFC857"
+        android:pathData="M47,41 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+
+    <!-- Power dot and front sensor window -->
+    <path
+        android:fillColor="#2A2A72"
+        android:pathData="M47.4,53.5 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+    <path
+        android:fillColor="#2A2A72"
+        android:pathData="M39,60 h22 v4.5 h-22 z" />
+</vector>

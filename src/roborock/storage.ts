@@ -42,6 +42,14 @@ export async function clearSession(): Promise<void> {
   ]);
 }
 
+export async function loadLanguage(): Promise<string | null> {
+  return AsyncStorage.getItem('robesma.lang');
+}
+
+export async function saveLanguage(language: string): Promise<void> {
+  await AsyncStorage.setItem('robesma.lang', language);
+}
+
 export async function loadCustomRoomNames(duid: string): Promise<Record<number, string>> {
   const raw = await AsyncStorage.getItem(`${KEY_ROOM_NAMES}.${duid}`);
   if (!raw) return {};
