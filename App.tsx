@@ -105,6 +105,8 @@ export default function App(): React.JSX.Element {
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [message, setMessage] = useState<string>('');
   const [status, setStatus] = useState<RobotStatus | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -172,8 +174,12 @@ export default function App(): React.JSX.Element {
       const {devices: found} = await api.getHomeData(userData);
       const v1 = found.filter(d => d.pv === '1.0');
       if (v1.length === 0) {
+        const foundList =
+          found.length > 0
+            ? found.map(d => `${d.name} (model ${d.productModel || '?'}, pv=${d.pv ?? '?'})`).join(', ')
+            : 'no devices at all';
         throw new Error(
-          'No V1-protocol vacuum found in this account. Robesma Local supports V1 models (e.g. Q7 Max) only.',
+          `No V1-protocol vacuum found in this account. Found: ${foundList}. Robesma Local supports V1 models (e.g. Q7 Max) only.`,
         );
       }
       setDevices(v1);
@@ -232,7 +238,7 @@ export default function App(): React.JSX.Element {
       setMessage('Enter your Roborock email address first.');
       return;
     }
-    setBusy(true);
+    setSendingCode(true);
     setMessage('');
     try {
       apiRef.current = new RoborockApi(trimmed.toLowerCase());
@@ -242,13 +248,17 @@ export default function App(): React.JSX.Element {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      setSendingCode(false);
     }
   };
 
   const verifyCode = async () => {
+    if (!email.trim()) {
+      setMessage('Enter your email address first, then request a code.');
+      return;
+    }
     if (!apiRef.current) return;
-    setBusy(true);
+    setVerifying(true);
     setMessage('');
     try {
       const userData = await apiRef.current.codeLogin(code.trim());
@@ -257,7 +267,7 @@ export default function App(): React.JSX.Element {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      setVerifying(false);
     }
   };
 
@@ -492,7 +502,7 @@ export default function App(): React.JSX.Element {
 
   if (screen === 'login') {
     return (
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Robesma Local</Text>
         <Text style={styles.subtitle}>
           Control your Roborock vacuum directly from this phone — no server needed.
@@ -503,10 +513,16 @@ export default function App(): React.JSX.Element {
           keyboardType="email-address"
           autoCapitalize="none"
           value={email}
-          onChangeText={setEmail}
+          onChangeText={text => {
+            setEmail(text);
+            if (codeSent || code) {
+              setCode('');
+              setCodeSent(false);
+            }
+          }}
         />
-        <Pressable style={styles.button} disabled={busy} onPress={sendCode}>
-          <Text style={styles.buttonText}>{busy ? 'Working…' : 'Send email code'}</Text>
+        <Pressable style={styles.button} disabled={sendingCode || verifying} onPress={sendCode}>
+          <Text style={styles.buttonText}>{sendingCode ? 'Working…' : 'Send email code'}</Text>
         </Pressable>
         {codeSent ? (
           <>
@@ -517,20 +533,20 @@ export default function App(): React.JSX.Element {
               value={code}
               onChangeText={setCode}
             />
-            <Pressable style={styles.button} disabled={busy} onPress={verifyCode}>
-              <Text style={styles.buttonText}>Sign in</Text>
+            <Pressable style={styles.button} disabled={verifying || sendingCode} onPress={verifyCode}>
+              <Text style={styles.buttonText}>{verifying ? 'Working…' : 'Sign in'}</Text>
             </Pressable>
           </>
         ) : null}
         {message ? <Text style={styles.message}>{message}</Text> : null}
-        {busy ? <ActivityIndicator style={styles.spinner} /> : null}
+        {sendingCode || verifying ? <ActivityIndicator style={styles.spinner} /> : null}
       </ScrollView>
     );
   }
 
   const client = clientRef.current;
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.headerRow}>
         <Text style={styles.title}>Robot Vacuum</Text>
         <View style={styles.langRow}>

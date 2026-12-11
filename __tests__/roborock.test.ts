@@ -131,13 +131,21 @@ describe('api code login (mocked fetch)', () => {
   it('resolves the region then logs in with the emailed code', async () => {
     const calls: string[] = [];
     const bodies: string[] = [];
+    let getUrlCalls = 0;
     (globalThis as unknown as {fetch: typeof fetch}).fetch = jest.fn(
       async (url: string, init?: {body?: string}) => {
         calls.push(url);
         bodies.push(String(init?.body ?? ''));
         let body: unknown;
         if (url.includes('getUrlByEmail')) {
-          body = {code: 200, data: {url: 'https://usiot.roborock.com', country: 'US', countrycode: 1}};
+          // Simulate the real region endpoints: the US server answers 200
+          // with null country data, only the account's region (EU/TR here)
+          // returns a country. The client must skip the country-less 200.
+          getUrlCalls += 1;
+          body =
+            getUrlCalls === 1
+              ? {code: 200, data: {url: 'https://usiot.roborock.com', country: null, countrycode: null}}
+              : {code: 200, data: {url: 'https://euiot.roborock.com', country: 'TR', countrycode: '90'}};
         } else if (url.includes('/api/v3/key/sign')) {
           body = {code: 200, data: {k: 'signed-key'}};
         } else if (url.includes('/api/v3/app/agreement/latest')) {
@@ -160,12 +168,15 @@ describe('api code login (mocked fetch)', () => {
 
     expect(userData.token).toBe('tok123');
     expect(userData.rriot.k).toBe('k1');
-    expect(calls[0]).toContain('/api/v1/getUrlByEmail');
-    expect(calls[1]).toContain('/api/v3/key/sign');
-    expect(calls[2]).toContain('/api/v3/app/agreement/latest');
-    expect(calls[3]).toContain('/api/v4/auth/email/login/code');
-    expect(bodies[3]).toContain('code=123456');
-    expect(bodies[3]).toContain('majorVersion=15');
-    expect(bodies[3]).toContain('minorVersion=2');
+    expect(calls[0]).toContain('usiot.roborock.com/api/v1/getUrlByEmail');
+    expect(calls[1]).toContain('euiot.roborock.com/api/v1/getUrlByEmail');
+    expect(calls[2]).toContain('/api/v3/key/sign');
+    expect(calls[2]).toContain('euiot.roborock.com');
+    expect(calls[3]).toContain('/api/v3/app/agreement/latest');
+    expect(calls[4]).toContain('/api/v4/auth/email/login/code');
+    expect(bodies[4]).toContain('code=123456');
+    expect(bodies[4]).toContain('majorVersion=15');
+    expect(bodies[4]).toContain('minorVersion=2');
+    expect(bodies[4]).toContain('country=TR');
   });
 });

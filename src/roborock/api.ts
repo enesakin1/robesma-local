@@ -51,7 +51,7 @@ const BASE_URLS = [
 interface IotLoginInfo {
   baseUrl: string;
   country: string | null;
-  countryCode: number | null;
+  countryCode: string | number | null;
 }
 
 function randomUrlSafeToken(byteLength: number): string {
@@ -135,8 +135,11 @@ export class RoborockApi {
         if (response.code === 1001) throw new Error('Missing parameters. Did you enter your email?');
         throw new Error(`getUrlByEmail failed (${response.code}): ${String(response.msg ?? '')}`);
       }
-      const data = response.data as {url?: string; country?: string; countrycode?: number};
-      if (data?.url) {
+      const data = response.data as {url?: string; country?: string; countrycode?: string | number};
+      // Every region answers 200, but only the account's own region returns
+      // country data. Accepting a country-less 200 picks the wrong region
+      // and the code request then fails with 2008 (account not found).
+      if (data?.url && (data.country != null || data.countrycode != null)) {
         this.iotInfo = {
           baseUrl: data.url,
           country: data.country ?? null,
@@ -167,6 +170,13 @@ export class RoborockApi {
         form: {email: this.username, type: 'login', platform: ''},
       });
       if (response.code === 200) return;
+      if (response.code === 2008 && this.baseUrls.length > 1) {
+        // The account may live on another region than the resolved base:
+        // drop this base and try the next candidate region.
+        this.baseUrls = this.baseUrls.filter(url => url !== baseUrl);
+        this.iotInfo = null;
+        continue;
+      }
       if (response.code === 2008) throw new Error('No Roborock account found for that email.');
       if (response.code === 9002) {
         throw new Error('Too many code requests. Please wait a few minutes.');
