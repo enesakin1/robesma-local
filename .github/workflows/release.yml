@@ -29,8 +29,10 @@ jobs:
           cache: gradle
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platforms;android-37" "build-tools;37.0.0"
+          SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0"
       - run: npm ci
       # Optional: add KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_PASSWORD /
       # KEY_ALIAS repo secrets to sign with the real release key. Without
