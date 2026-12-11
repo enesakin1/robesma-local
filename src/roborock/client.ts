@@ -323,7 +323,13 @@ export class RoborockClient {
   }
 
   async getStatus(): Promise<RobotStatus> {
-    const result = (await this.command('get_status')) as Record<string, unknown>;
+    const raw = await this.command('get_status');
+    // The device wraps the status object in a one-element array.
+    const result = (
+      Array.isArray(raw)
+        ? raw.find(v => v !== null && typeof v === 'object') ?? {}
+        : raw
+    ) as Record<string, unknown>;
     const mapStatus = numOrNull(result.map_status);
     const currentMap =
       mapStatus !== null && (mapStatus >> 2) !== NO_MAP ? mapStatus >> 2 : null;

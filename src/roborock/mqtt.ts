@@ -2,6 +2,7 @@ import {utf8Encode, utf8Decode, randomBytes, bytesToHex} from './crypto';
 
 type SocketLike = {
   on: (event: string, listener: (...args: unknown[]) => void) => void;
+  off?: (event: string, listener: (...args: unknown[]) => void) => void;
   write: (data: Uint8Array) => void;
   destroy: () => void;
 };
@@ -93,7 +94,9 @@ export class MqttLiteClient {
       const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk as ArrayBuffer);
       this.onBytes(bytes);
     });
-    socket.on('error', (err: unknown) => this.fail(err instanceof Error ? err : new Error(String(err))));
+    socket.on('error', (err: unknown) => {
+      this.fail(err instanceof Error ? err : new Error(String(err)));
+    });
     socket.on('close', () => {
       this.socket = null;
       if (!this.closed) this.fail(new Error('MQTT connection closed'));
@@ -111,6 +114,9 @@ export class MqttLiteClient {
       encodeString(this.options.username),
       encodeString(this.options.password),
     ]);
+    // Writing before the TCP/TLS handshake completes throws "Socket is
+    // closed" in react-native-tcp-socket — wait for readiness first.
+    await this.waitForSocketReady(socket);
     socket.write(packet(0x10, concat([variableHeader, payload])));
 
     await new Promise<void>((resolve, reject) => {
@@ -125,6 +131,32 @@ export class MqttLiteClient {
         this.fail(new Error('MQTT ping failed'));
       }
     }, Math.floor(keepAlive * 1000 * 0.8));
+  }
+
+  private waitForSocketReady(socket: SocketLike): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Socket connect timed out'));
+      }, 15_000);
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: unknown) => {
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.off?.('connect', onReady);
+        socket.off?.('secureConnect', onReady);
+        socket.off?.('error', onError);
+      };
+      socket.on('connect', onReady);
+      socket.on('secureConnect', onReady);
+      socket.on('error', onError);
+    });
   }
 
   async subscribe(topic: string): Promise<void> {
