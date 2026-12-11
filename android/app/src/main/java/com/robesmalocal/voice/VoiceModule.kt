@@ -53,6 +53,15 @@ class VoiceModule(private val reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "RobesmaVoice"
 
+    /** CSPRNG bytes as lowercase hex; feeds the JS secure-random pool. */
+    @ReactMethod
+    fun randomBytesHex(count: Double, promise: Promise) {
+        val n = count.toInt().coerceIn(1, 65536)
+        val bytes = ByteArray(n)
+        java.security.SecureRandom().nextBytes(bytes)
+        promise.resolve(bytes.joinToString("") { "%02x".format(it) })
+    }
+
     @ReactMethod
     fun isDeviceSecure(promise: Promise) {
         val keyguard = reactContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? KeyguardManager

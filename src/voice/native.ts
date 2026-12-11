@@ -7,6 +7,7 @@ interface VoiceModuleNative {
   stopSpeaking: () => void;
   isDeviceSecure: () => Promise<boolean>;
   promptDeviceUnlock: (title: string, subtitle: string) => Promise<boolean>;
+  randomBytesHex: (count: number) => Promise<string>;
   addListener: (eventName: string) => void;
   removeListeners: (count: number) => void;
 }
@@ -60,6 +61,12 @@ export async function isDeviceSecure(): Promise<boolean> {
 export async function promptDeviceUnlock(title: string, subtitle: string): Promise<boolean> {
   if (!Voice) throw new Error('Voice module unavailable');
   return Voice.promptDeviceUnlock(title, subtitle);
+}
+
+/** CSPRNG bytes (lowercase hex) from the platform SecureRandom. */
+export async function getSecureRandomHex(count: number): Promise<string> {
+  if (!Voice) throw new Error('Voice module unavailable');
+  return Voice.randomBytesHex(count);
 }
 
 /** Subscribes to microphone level events (0..1). Returns unsubscribe. */

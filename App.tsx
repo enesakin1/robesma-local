@@ -35,8 +35,10 @@ import {
   saveSelectedDuid,
   saveSession,
 } from './src/roborock/storage';
+import {primeSecureRandom, setNativeRandomSource} from './src/roborock/crypto';
 import {
   ensureMicrophonePermission,
+  getSecureRandomHex,
   isDeviceSecure,
   onPartialTranscript,
   onRmsLevel,
@@ -54,6 +56,10 @@ import {
   type VoiceLanguage,
 } from './src/voice/parser';
 import {VoiceWave} from './src/voice/VoiceWave';
+
+// Hermes has no crypto.getRandomValues; feed the crypto pool from the
+// platform SecureRandom instead (see src/roborock/crypto.ts).
+setNativeRandomSource(getSecureRandomHex);
 
 type Screen = 'loading' | 'lock' | 'login' | 'control' | 'settings';
 type LanguageChoice = 'system' | VoiceLanguage;
@@ -81,6 +87,7 @@ const STRINGS = {
     lockEnable: 'Enable child lock',
     lockNeedDevice: 'Set a screen lock on this phone first (PIN, pattern or biometric in system settings), then enable the child lock.',
     lockFailed: 'Unlock cancelled or failed. Try again.',
+    opening: 'Opening…',
     deleteMap: 'Delete map',
     deleteMapTitle: 'Delete this map?',
     deleteMapMessage: 'Rooms on this map will be gone. This cannot be undone.',
@@ -176,6 +183,7 @@ const STRINGS = {
     lockEnable: 'Çocuk kilidini aç',
     lockNeedDevice: 'Önce bu telefona ekran kilidi koyun (sistem ayarlarından PIN, desen veya biyometrik), sonra çocuk kilidini açın.',
     lockFailed: 'Kilit açma iptal edildi veya başarısız. Tekrar deneyin.',
+    opening: 'Açılıyor…',
     deleteMap: 'Haritayı sil',
     deleteMapTitle: 'Bu harita silinsin mi?',
     deleteMapMessage: 'Bu haritadaki odalar gidecek. Bu işlem geri alınamaz.',
@@ -262,18 +270,21 @@ interface Palette {
   chipText: string;
   border: string;
   danger: string;
+  success: string;
   wave: string;
+  rippleFill: string;
+  rippleLight: string;
 }
 
 const LIGHT: Palette = {
   bg: '#F7FAFC', card: '#FFFFFF', text: '#0F1E26', subtext: '#41535C',
   primary: '#0F4C63', onPrimary: '#FFFFFF', chipBg: '#CBEAF2', chipText: '#05262E',
-  border: '#C2D2D9', danger: '#B3261E', wave: '#0F4C63',
+  border: '#C2D2D9', danger: '#B3261E', success: '#137333', wave: '#0F4C63', rippleFill: '#26FFFFFF', rippleLight: '#330F4C63',
 };
 const DARK: Palette = {
   bg: '#0B141B', card: '#13222E', text: '#E6F2F7', subtext: '#9FB8C4',
   primary: '#1E7F94', onPrimary: '#FFFFFF', chipBg: '#173A4A', chipText: '#CDEFF8',
-  border: '#2A4A5A', danger: '#D92D20', wave: '#7FD8F2',
+  border: '#2A4A5A', danger: '#D92D20', success: '#4CC38A', wave: '#7FD8F2', rippleFill: '#26FFFFFF', rippleLight: '#337FD8F2',
 };
 
 function joinNames(names: string[], language: VoiceLanguage): string {
@@ -307,6 +318,14 @@ function AppInner(): React.JSX.Element {
   const [sendingCode, setSendingCode] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [message, setMessage] = useState<string>('');
+  const [messageKind, setMessageKind] = useState<'success' | 'error' | 'info'>('info');
+  const showMessage = useCallback(
+    (text: string, kind: 'success' | 'error' | 'info' = 'info') => {
+      setMessage(text);
+      setMessageKind(kind);
+    },
+    [],
+  );
   const [status, setStatus] = useState<RobotStatus | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [maps, setMaps] = useState<MapDetail[]>([]);
@@ -318,6 +337,7 @@ function AppInner(): React.JSX.Element {
   const [listening, setListening] = useState(false);
   const [heardText, setHeardText] = useState('');
   const [lockError, setLockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const [lockEnabled, setLockEnabled] = useState(false);
   const [deviceSecure, setDeviceSecure] = useState(false);
   const [settingsReturn, setSettingsReturn] = useState<'login' | 'control'>('control');
@@ -357,7 +377,7 @@ function AppInner(): React.JSX.Element {
       freshStatus = await client.getStatus();
       setStatus(freshStatus);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      showMessage(error instanceof Error ? error.message : String(error), 'error');
     }
     try {
       const page = await client.getRoomsPage(
@@ -373,9 +393,9 @@ function AppInner(): React.JSX.Element {
       const custom = duid ? await loadCustomRoomNames(duid) : {};
       setRooms(page.rooms.map(room => ({...room, name: custom[room.segmentId] ?? room.name})));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      showMessage(error instanceof Error ? error.message : String(error), 'error');
     }
-  }, []);
+  }, [showMessage]);
 
   const enterControl = useCallback(
     async (username: string, userData: UserData) => {
@@ -407,6 +427,7 @@ function AppInner(): React.JSX.Element {
   );
 
   useEffect(() => {
+    primeSecureRandom();
     let cancelled = false;
     (async () => {
       try {
@@ -432,7 +453,7 @@ function AppInner(): React.JSX.Element {
         }
       } catch (error) {
         if (!cancelled) {
-          setMessage(error instanceof Error ? error.message : String(error));
+          showMessage(error instanceof Error ? error.message : String(error), 'error');
           setScreen('login');
         }
       }
@@ -464,6 +485,9 @@ function AppInner(): React.JSX.Element {
   };
 
   const unlockWithDevice = async () => {
+    if (unlocking) return;
+    setUnlocking(true);
+    setLockError('');
     try {
       const ok = await promptDeviceUnlock(t.lockTitle, t.lockSubtitle);
       if (!ok) throw new Error('cancelled');
@@ -473,9 +497,11 @@ function AppInner(): React.JSX.Element {
       if (pending) {
         pendingSessionRef.current = null;
         try {
+          // enterControl fetches the home data over the network before it
+          // switches screens; the lock screen shows the spinner meanwhile.
           await enterControl(pending.username, pending.userData);
         } catch (error) {
-          setMessage(error instanceof Error ? error.message : String(error));
+          showMessage(error instanceof Error ? error.message : String(error), 'error');
           setScreen('login');
         }
       } else {
@@ -488,18 +514,29 @@ function AppInner(): React.JSX.Element {
       } catch {
         // ignore
       }
+    } finally {
+      setUnlocking(false);
     }
   };
 
+  // Open the device prompt right away when the lock screen appears; the
+  // button stays as a retry after a cancellation.
+  useEffect(() => {
+    if (screen === 'lock') {
+      void unlockWithDevice();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen]);
+
   const enableLock = async () => {
     if (!deviceSecure) {
-      setMessage(t.lockNeedDevice);
+      showMessage(t.lockNeedDevice, 'error');
       return;
     }
     await persistLockEnabled(true);
     setLockEnabled(true);
     unlockedRef.current = true;
-    setMessage(t.pinSaved);
+    showMessage(t.pinSaved, 'success');
   };
 
   const disableLock = async () => {
@@ -511,11 +548,11 @@ function AppInner(): React.JSX.Element {
   const sendCode = async () => {
     const trimmed = email.trim();
     if (!trimmed) {
-      setMessage(t.enterEmailFirst);
+      showMessage(t.enterEmailFirst, 'error');
       return;
     }
     if (!isValidEmailBasic(trimmed)) {
-      setMessage(t.invalidEmail);
+      showMessage(t.invalidEmail, 'error');
       return;
     }
     buzz();
@@ -525,9 +562,9 @@ function AppInner(): React.JSX.Element {
       apiRef.current = new RoborockApi(trimmed.toLowerCase());
       await apiRef.current.requestCode();
       setCodeSent(true);
-      setMessage(t.codeSent);
+      showMessage(t.codeSent, 'success');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      showMessage(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       setSendingCode(false);
     }
@@ -535,11 +572,11 @@ function AppInner(): React.JSX.Element {
 
   const verifyCode = async () => {
     if (!email.trim()) {
-      setMessage(t.enterEmailForCode);
+      showMessage(t.enterEmailForCode, 'error');
       return;
     }
     if (!isValidEmailBasic(email.trim())) {
-      setMessage(t.invalidEmail);
+      showMessage(t.invalidEmail, 'error');
       return;
     }
     buzz();
@@ -551,7 +588,7 @@ function AppInner(): React.JSX.Element {
       await saveSession(email.trim().toLowerCase(), userData);
       await enterControl(email.trim().toLowerCase(), userData);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      showMessage(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       setVerifying(false);
     }
@@ -560,14 +597,14 @@ function AppInner(): React.JSX.Element {
   const runAction = async (label: string, action: () => Promise<void>, successText?: string) => {
     buzz();
     setBusy(true);
-    setMessage(label);
+    showMessage(label);
     try {
       await action();
-      setMessage(successText ?? t.done);
+      showMessage(successText ?? t.done, 'success');
       if (successText) void speak(successText);
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      setMessage(text);
+      showMessage(text, 'error');
       void speak(text);
     } finally {
       setBusy(false);
@@ -606,17 +643,17 @@ function AppInner(): React.JSX.Element {
           return;
         }
         if (answer === 'cancel') {
-          setMessage(strings.confirmCancelled);
+          showMessage(strings.confirmCancelled);
           void speak(strings.confirmCancelled);
           return;
         }
-        setMessage(strings.confirmRetry);
+        showMessage(strings.confirmRetry);
         await speak(strings.confirmRetry);
       }
-      setMessage(strings.confirmFailed);
+      showMessage(strings.confirmFailed, 'error');
       void speak(strings.confirmFailed);
     },
-    [listenOnce, speak],
+    [listenOnce, speak, showMessage],
   );
 
   const cleaningSuccessText = (names: string[]): string => {
@@ -672,7 +709,7 @@ function AppInner(): React.JSX.Element {
             fresh?.battery !== null && fresh?.battery !== undefined
               ? `${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
               : strings.batteryUnknown;
-          setMessage(text);
+          showMessage(text, 'info');
           void speak(text);
           break;
         }
@@ -684,7 +721,7 @@ function AppInner(): React.JSX.Element {
               ? ` ${lang === 'tr' ? 'Pil' : 'Battery'} %${fresh.battery}.`
               : '.'
           }`;
-          setMessage(text);
+          showMessage(text, 'info');
           void speak(text);
           break;
         }
@@ -710,15 +747,15 @@ function AppInner(): React.JSX.Element {
           break;
         }
         case 'unknownExclusion':
-          setMessage(strings.unknownExclusion);
+          showMessage(strings.unknownExclusion, 'error');
           void speak(strings.unknownExclusion);
           break;
         case 'noRoomsToClean':
-          setMessage(strings.noRoomsLeft);
+          showMessage(strings.noRoomsLeft, 'error');
           void speak(strings.noRoomsLeft);
           break;
         default:
-          setMessage(strings.unknownCommand);
+          showMessage(strings.unknownCommand, 'error');
           void speak(strings.unknownCommand);
       }
     },
@@ -737,7 +774,7 @@ function AppInner(): React.JSX.Element {
     const granted = await ensureMicrophonePermission();
     if (!granted) {
       const text = STRINGS[languageRef.current].permissionDenied;
-      setMessage(text);
+      showMessage(text, 'error');
       void speak(text);
       return;
     }
@@ -755,11 +792,11 @@ function AppInner(): React.JSX.Element {
             ? ''
             : STRINGS[languageRef.current].voiceError;
       if (text) {
-        setMessage(text);
+        showMessage(text, 'error');
         void speak(text);
       }
     }
-  }, [handleTranscript, listenOnce, speak]);
+  }, [handleTranscript, listenOnce, speak, showMessage]);
 
   const chooseDevice = async (device: VacuumDevice) => {
     const userData = userDataRef.current;
@@ -776,7 +813,7 @@ function AppInner(): React.JSX.Element {
       clientRef.current = new RoborockClient(userData, device, roomNames);
       await refreshAll();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      showMessage(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       setBusy(false);
     }
@@ -821,7 +858,21 @@ function AppInner(): React.JSX.Element {
         <Text style={styles.subtitle}>{t.lockSubtitle}</Text>
         <Text style={styles.hint}>{t.lockUseDeviceHint}</Text>
         {lockError ? <Text style={styles.errorText}>{lockError}</Text> : null}
-        <Pressable style={styles.button} onPress={unlockWithDevice}>
+        {unlocking ? (
+          <>
+            <ActivityIndicator style={styles.spinner} color={palette.primary} />
+            <Text style={styles.hint}>{t.opening}</Text>
+          </>
+        ) : null}
+        <Pressable
+          android_ripple={{color: palette.rippleFill}}
+          style={({pressed}) => [
+            styles.button,
+            unlocking && styles.buttonDisabled,
+            pressed && styles.buttonPressed,
+          ]}
+          disabled={unlocking}
+          onPress={unlockWithDevice}>
           <Text style={styles.buttonText}>{t.lockUseDevice}</Text>
         </Pressable>
       </ScrollView>
@@ -833,7 +884,9 @@ function AppInner(): React.JSX.Element {
       <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.title}>{t.settings}</Text>
-          <Pressable onPress={() => setScreen(settingsReturn)}>
+          <Pressable
+            style={({pressed}) => pressed && styles.buttonPressed}
+            onPress={() => setScreen(settingsReturn)}>
             <Text style={styles.gearText}>‹ {t.settingsBack}</Text>
           </Pressable>
         </View>
@@ -850,7 +903,12 @@ function AppInner(): React.JSX.Element {
             ).map(([choice, label]) => (
               <Pressable
                 key={choice}
-                style={[styles.langChip, languageChoice === choice && styles.langChipActive]}
+                android_ripple={{color: palette.rippleLight}}
+                style={({pressed}) => [
+                  styles.langChip,
+                  languageChoice === choice && styles.langChipActive,
+                  pressed && styles.buttonPressed,
+                ]}
                 onPress={() => setLanguage(choice)}>
                 <Text style={languageChoice === choice ? styles.langChipTextActive : styles.chipText}>
                   {label}
@@ -867,21 +925,32 @@ function AppInner(): React.JSX.Element {
           </Text>
           {!lockEnabled ? (
             <Pressable
-              style={[styles.button, !deviceSecure && styles.buttonDisabled]}
+              android_ripple={{color: palette.rippleFill}}
+              style={({pressed}) => [
+                styles.button,
+                !deviceSecure && styles.buttonDisabled,
+                pressed && styles.buttonPressed,
+              ]}
               disabled={!deviceSecure}
               onPress={enableLock}>
               <Text style={styles.buttonText}>{t.lockEnable}</Text>
             </Pressable>
           ) : (
-            <Pressable style={styles.textButton} onPress={disableLock}>
-              <Text style={styles.disableText}>{t.disableLock}</Text>
+            <Pressable
+              android_ripple={{color: palette.rippleFill}}
+              style={({pressed}) => [styles.button, styles.danger, pressed && styles.buttonPressed]}
+              onPress={disableLock}>
+              <Text style={styles.buttonText}>{t.disableLock}</Text>
             </Pressable>
           )}
         </View>
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t.account}</Text>
-          <Pressable style={[styles.button, styles.outline]} onPress={logout}>
+          <Pressable
+              android_ripple={{color: palette.rippleLight}}
+              style={({pressed}) => [styles.button, styles.outline, pressed && styles.buttonPressed]}
+              onPress={logout}>
             <Text style={styles.outlineText}>{t.signOut}</Text>
           </Pressable>
         </View>
@@ -891,7 +960,16 @@ function AppInner(): React.JSX.Element {
           <Text style={styles.hint}>{t.aboutText}</Text>
         </View>
 
-        {message ? <Text style={styles.message}>{message}</Text> : null}
+        {message ? (
+          <Text
+            style={[
+              styles.message,
+              messageKind === 'success' && styles.messageSuccess,
+              messageKind === 'error' && styles.messageError,
+            ]}>
+            {message}
+          </Text>
+        ) : null}
       </ScrollView>
     );
   }
@@ -901,7 +979,9 @@ function AppInner(): React.JSX.Element {
       <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.title}>{t.appTitle}</Text>
-          <Pressable onPress={() => openSettings('login')}>
+          <Pressable
+            style={({pressed}) => pressed && styles.buttonPressed}
+            onPress={() => openSettings('login')}>
             <Text style={styles.gearText}>⚙</Text>
           </Pressable>
         </View>
@@ -920,7 +1000,11 @@ function AppInner(): React.JSX.Element {
             }
           }}
         />
-        <Pressable style={styles.button} disabled={sendingCode || verifying} onPress={sendCode}>
+        <Pressable
+          android_ripple={{color: palette.rippleFill}}
+          style={({pressed}) => [styles.button, pressed && styles.buttonPressed]}
+          disabled={sendingCode || verifying}
+          onPress={sendCode}>
           <Text style={styles.buttonText}>{sendingCode ? t.working : t.sendEmailCode}</Text>
         </Pressable>
         {codeSent ? (
@@ -932,12 +1016,25 @@ function AppInner(): React.JSX.Element {
               value={code}
               onChangeText={setCode}
             />
-            <Pressable style={styles.button} disabled={verifying || sendingCode} onPress={verifyCode}>
+            <Pressable
+              android_ripple={{color: palette.rippleFill}}
+              style={({pressed}) => [styles.button, pressed && styles.buttonPressed]}
+              disabled={verifying || sendingCode}
+              onPress={verifyCode}>
               <Text style={styles.buttonText}>{verifying ? t.working : t.signIn}</Text>
             </Pressable>
           </>
         ) : null}
-        {message ? <Text style={styles.message}>{message}</Text> : null}
+        {message ? (
+          <Text
+            style={[
+              styles.message,
+              messageKind === 'success' && styles.messageSuccess,
+              messageKind === 'error' && styles.messageError,
+            ]}>
+            {message}
+          </Text>
+        ) : null}
         {sendingCode || verifying ? (
           <ActivityIndicator style={styles.spinner} color={palette.primary} />
         ) : null}
@@ -951,7 +1048,9 @@ function AppInner(): React.JSX.Element {
     <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]} keyboardShouldPersistTaps="handled">
       <View style={styles.headerRow}>
         <Text style={styles.title}>{t.robotVacuum}</Text>
-        <Pressable onPress={() => openSettings('control')}>
+        <Pressable
+          style={({pressed}) => pressed && styles.buttonPressed}
+          onPress={() => openSettings('control')}>
           <Text style={styles.gearText}>⚙</Text>
         </Pressable>
       </View>
@@ -966,7 +1065,11 @@ function AppInner(): React.JSX.Element {
       <VoiceWave active={listening} levelRef={levelRef} color={palette.wave} />
       <Pressable
         android_ripple={{color: palette.wave}}
-        style={[styles.speakButton, listening && styles.speakButtonActive]}
+        style={({pressed}) => [
+          styles.speakButton,
+          listening && styles.speakButtonActive,
+          pressed && styles.buttonPressed,
+        ]}
         disabled={busy && !listening}
         onPress={toggleListening}>
         <Text style={styles.speakButtonText}>{listening ? t.listening : t.speak}</Text>
@@ -976,6 +1079,17 @@ function AppInner(): React.JSX.Element {
           {t.heard}: “{heardText}”
         </Text>
       ) : null}
+      {message ? (
+          <Text
+            style={[
+              styles.message,
+              messageKind === 'success' && styles.messageSuccess,
+              messageKind === 'error' && styles.messageError,
+            ]}>
+            {message}
+          </Text>
+        ) : null}
+      {busy ? <ActivityIndicator style={styles.spinner} color={palette.primary} /> : null}
 
       {devices.length > 1 ? (
         <View style={styles.section}>
@@ -984,7 +1098,8 @@ function AppInner(): React.JSX.Element {
             <Pressable
               key={device.duid}
               disabled={busy}
-              style={styles.chip}
+              android_ripple={{color: palette.rippleLight}}
+              style={({pressed}) => [styles.chip, pressed && styles.buttonPressed]}
               onPress={() => chooseDevice(device)}>
               <Text style={styles.chipText}>
                 {device.name}
@@ -1012,7 +1127,8 @@ function AppInner(): React.JSX.Element {
                 autoFocus
               />
               <Pressable
-                style={styles.smallButton}
+                android_ripple={{color: palette.rippleFill}}
+                style={({pressed}) => [styles.smallButton, pressed && styles.buttonPressed]}
                 onPress={async () => {
                   const duid = deviceRef.current?.duid;
                   if (duid && renameText.trim()) {
@@ -1028,8 +1144,8 @@ function AppInner(): React.JSX.Element {
             <Pressable
               key={room.segmentId}
               disabled={busy}
-              android_ripple={{color: palette.primary}}
-              style={styles.roomButton}
+              android_ripple={{color: palette.rippleLight}}
+              style={({pressed}) => [styles.roomButton, pressed && styles.buttonPressed]}
               onPress={() =>
                 client &&
                 runAction(`…`, () => client.cleanRooms([room.segmentId]))
@@ -1048,20 +1164,23 @@ function AppInner(): React.JSX.Element {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>{t.cleaning}</Text>
         <Pressable
-          style={styles.button}
+          android_ripple={{color: palette.rippleFill}}
+          style={({pressed}) => [styles.button, pressed && styles.buttonPressed]}
           disabled={busy || !client}
           onPress={() => client && runAction('…', () => client.cleanAll())}>
           <Text style={styles.buttonText}>{t.cleanAll}</Text>
         </Pressable>
         <View style={styles.row}>
           <Pressable
-            style={[styles.button, styles.half]}
+            android_ripple={{color: palette.rippleFill}}
+            style={({pressed}) => [styles.button, styles.half, pressed && styles.buttonPressed]}
             disabled={busy || !client}
             onPress={() => client && runAction('…', () => client.pause())}>
             <Text style={styles.buttonText}>{t.pause}</Text>
           </Pressable>
           <Pressable
-            style={[styles.button, styles.half]}
+            android_ripple={{color: palette.rippleFill}}
+            style={({pressed}) => [styles.button, styles.half, pressed && styles.buttonPressed]}
             disabled={busy || !client}
             onPress={() => client && runAction('…', () => client.resume())}>
             <Text style={styles.buttonText}>{t.resume}</Text>
@@ -1069,20 +1188,23 @@ function AppInner(): React.JSX.Element {
         </View>
         <View style={styles.row}>
           <Pressable
-            style={[styles.button, styles.half]}
+            android_ripple={{color: palette.rippleFill}}
+            style={({pressed}) => [styles.button, styles.half, pressed && styles.buttonPressed]}
             disabled={busy || !client}
             onPress={() => client && runAction('…', () => client.dock())}>
             <Text style={styles.buttonText}>{t.dock}</Text>
           </Pressable>
           <Pressable
-            style={[styles.button, styles.half, styles.danger]}
+            android_ripple={{color: palette.rippleFill}}
+            style={({pressed}) => [styles.button, styles.half, styles.danger, pressed && styles.buttonPressed]}
             disabled={busy || !client}
             onPress={() => client && runAction('…', () => client.stop())}>
             <Text style={styles.buttonText}>{t.stop}</Text>
           </Pressable>
         </View>
         <Pressable
-          style={[styles.button, styles.outline]}
+          android_ripple={{color: palette.rippleLight}}
+          style={({pressed}) => [styles.button, styles.outline, pressed && styles.buttonPressed]}
           disabled={busy}
           onPress={() => refreshAll()}>
           <Text style={styles.outlineText}>{t.refresh}</Text>
@@ -1096,7 +1218,13 @@ function AppInner(): React.JSX.Element {
             <View key={map.mapFlag} style={styles.mapRow}>
               <Pressable
                 disabled={busy || !client}
-                style={[styles.chip, styles.mapChip, map.mapFlag === selectedMapFlag && styles.chipSelected]}
+                android_ripple={{color: palette.rippleLight}}
+                style={({pressed}) => [
+                  styles.chip,
+                  styles.mapChip,
+                  map.mapFlag === selectedMapFlag && styles.chipSelected,
+                  pressed && styles.buttonPressed,
+                ]}
                 onPress={() => {
                   if (map.mapFlag === selectedMapFlag) return;
                   selectedMapFlagRef.current = map.mapFlag;
@@ -1110,7 +1238,7 @@ function AppInner(): React.JSX.Element {
               </Pressable>
               <Pressable
                 disabled={busy || !client}
-                style={styles.deleteMapButton}
+                style={({pressed}) => [styles.deleteMapButton, pressed && styles.buttonPressed]}
                 onPress={() => {
                   if (!client) return;
                   Alert.alert(t.deleteMapTitle, t.deleteMapMessage, [
@@ -1145,7 +1273,8 @@ function AppInner(): React.JSX.Element {
 
       <View style={styles.section}>
         <Pressable
-          style={[styles.button, styles.outline]}
+          android_ripple={{color: palette.rippleLight}}
+          style={({pressed}) => [styles.button, styles.outline, pressed && styles.buttonPressed]}
           disabled={busy || !client}
           onPress={() =>
             Alert.alert(t.remapTitle, t.remapMessage, [
@@ -1161,8 +1290,6 @@ function AppInner(): React.JSX.Element {
         </Pressable>
       </View>
 
-      {message ? <Text style={styles.message}>{message}</Text> : null}
-      {busy ? <ActivityIndicator style={styles.spinner} color={palette.primary} /> : null}
     </ScrollView>
   );
 }
@@ -1258,10 +1385,13 @@ function makeStyles(p: Palette) {
       paddingHorizontal: 14,
     },
     hint: {color: p.subtext, fontSize: 13, marginTop: 8},
-    message: {color: p.text, marginTop: 16, fontSize: 15},
+    message: {color: p.text, marginTop: 16, fontSize: 15, fontWeight: '600'},
+    messageSuccess: {color: p.success},
+    messageError: {color: p.danger},
     errorText: {color: p.danger, marginTop: 10, fontSize: 14, fontWeight: 'bold'},
     spinner: {marginTop: 14},
     buttonDisabled: {opacity: 0.45},
+    buttonPressed: {opacity: 0.72},
     disableText: {color: p.danger, fontSize: 15, fontWeight: '600'},
     textButton: {alignItems: 'center', marginTop: 14},
     mapRow: {flexDirection: 'row', alignItems: 'center', gap: 8},

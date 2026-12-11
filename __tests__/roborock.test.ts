@@ -129,7 +129,7 @@ describe('hawk authorization', () => {
 
 describe('basic email validation', () => {
   it('accepts normal addresses', () => {
-    expect(isValidEmailBasic('esma95703@gmail.com')).toBe(true);
+    expect(isValidEmailBasic('user.name+tag@example.com')).toBe(true);
     expect(isValidEmailBasic('a.b+tag@example.co.uk')).toBe(true);
     expect(isValidEmailBasic('  padded@example.com  ')).toBe(true);
   });

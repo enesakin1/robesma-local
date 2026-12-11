@@ -51,42 +51,18 @@ export async function saveLanguage(language: string): Promise<void> {
 }
 
 const KEY_LOCK_ENABLED = 'robesma.lockEnabled';
-const KEY_LOCK_SALT = 'robesma.lockSalt';
-const KEY_LOCK_HASH = 'robesma.lockHash';
-const KEY_LOCK_LEN = 'robesma.lockLen';
+// Legacy keys from the old app-PIN child lock; cleared on disable.
+const LEGACY_LOCK_KEYS = ['robesma.lockSalt', 'robesma.lockHash', 'robesma.lockLen'];
 
 export interface LockState {
   enabled: boolean;
-  salt: string | null;
-  hash: string | null;
-  pinLength: number | null;
 }
 
 export async function loadLockState(): Promise<LockState> {
-  const [enabled, salt, hash, len] = await Promise.all([
-    AsyncStorage.getItem(KEY_LOCK_ENABLED),
-    AsyncStorage.getItem(KEY_LOCK_SALT),
-    AsyncStorage.getItem(KEY_LOCK_HASH),
-    AsyncStorage.getItem(KEY_LOCK_LEN),
-  ]);
-  const pinLength = len ? Number(len) : null;
-  return {
-    // The child lock now uses the device's own screen lock (pattern/PIN/
-    // biometric); the stored flag alone decides whether it is on.
-    enabled: enabled === 'true',
-    salt,
-    hash,
-    pinLength: pinLength !== null && Number.isFinite(pinLength) && pinLength > 0 ? pinLength : null,
-  };
-}
-
-export async function saveLockPin(salt: string, hash: string, pinLength: number): Promise<void> {
-  await Promise.all([
-    AsyncStorage.setItem(KEY_LOCK_SALT, salt),
-    AsyncStorage.setItem(KEY_LOCK_HASH, hash),
-    AsyncStorage.setItem(KEY_LOCK_LEN, String(pinLength)),
-    AsyncStorage.setItem(KEY_LOCK_ENABLED, 'true'),
-  ]);
+  // The child lock uses the device's own screen lock (pattern/PIN/
+  // biometric); this flag alone decides whether it is on.
+  const enabled = await AsyncStorage.getItem(KEY_LOCK_ENABLED);
+  return {enabled: enabled === 'true'};
 }
 
 export async function setLockEnabled(enabled: boolean): Promise<void> {
@@ -96,9 +72,7 @@ export async function setLockEnabled(enabled: boolean): Promise<void> {
 export async function clearLock(): Promise<void> {
   await Promise.all([
     AsyncStorage.removeItem(KEY_LOCK_ENABLED),
-    AsyncStorage.removeItem(KEY_LOCK_SALT),
-    AsyncStorage.removeItem(KEY_LOCK_HASH),
-    AsyncStorage.removeItem(KEY_LOCK_LEN),
+    ...LEGACY_LOCK_KEYS.map(key => AsyncStorage.removeItem(key)),
   ]);
 }
 

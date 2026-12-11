@@ -137,15 +137,65 @@ export function crc32(data: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function randomBytes(length: number): Uint8Array {
-  const out = new Uint8Array(length);
+type NativeRandomSource = (count: number) => Promise<string>;
+
+let nativeRandomSource: NativeRandomSource | null = null;
+let randomPool = new Uint8Array(0);
+let poolRefill: Promise<void> | null = null;
+
+function hasNativeSecureRandom(): boolean {
   const cryptoObject = (globalThis as {crypto?: {getRandomValues?: (a: Uint8Array) => void}}).crypto;
-  if (cryptoObject?.getRandomValues) {
+  return typeof cryptoObject?.getRandomValues === 'function';
+}
+
+/** Registers the platform CSPRNG (hex string fetcher) used on runtimes without crypto.getRandomValues (Hermes has none). */
+export function setNativeRandomSource(source: NativeRandomSource): void {
+  nativeRandomSource = source;
+}
+
+function refillPool(): Promise<void> {
+  if (poolRefill || !nativeRandomSource) return poolRefill ?? Promise.resolve();
+  poolRefill = (async () => {
+    try {
+      const hex = await nativeRandomSource!(8192);
+      const fresh = hexToBytes(hex);
+      const merged = new Uint8Array(randomPool.length + fresh.length);
+      merged.set(randomPool);
+      merged.set(fresh, randomPool.length);
+      randomPool = merged;
+    } catch {
+      // A later call retries; randomBytes surfaces "not ready" meanwhile.
+    } finally {
+      poolRefill = null;
+    }
+  })();
+  return poolRefill;
+}
+
+/** Warms the native random pool at startup (no-op when getRandomValues exists). */
+export function primeSecureRandom(): void {
+  if (!hasNativeSecureRandom()) void refillPool();
+}
+
+export function randomBytes(length: number): Uint8Array {
+  const cryptoObject = (globalThis as {crypto?: {getRandomValues?: (a: Uint8Array) => void}}).crypto;
+  if (typeof cryptoObject?.getRandomValues === 'function') {
+    const out = new Uint8Array(length);
     cryptoObject.getRandomValues(out);
-  } else {
-    for (let i = 0; i < length; i++) out[i] = Math.floor(Math.random() * 256);
+    return out;
   }
-  return out;
+  // Hermes/RN has no getRandomValues: draw from the SecureRandom-backed
+  // pool. Never fall back to Math.random — nonces/tokens must be
+  // unpredictable. If the pool is not primed yet, ask again and fail
+  // loudly so the caller can retry.
+  if (randomPool.length >= length) {
+    const out = randomPool.slice(0, length);
+    randomPool = randomPool.slice(length);
+    if (randomPool.length < 2048) void refillPool();
+    return out;
+  }
+  void refillPool();
+  throw new Error('Secure random pool not ready yet, please retry');
 }
 
 export function randomUint32(): number {

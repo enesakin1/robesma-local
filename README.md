@@ -49,6 +49,22 @@ npm run android      # build + install on a connected device/emulator
 The app uses a native TCP/TLS module (`react-native-tcp-socket`) for the
 MQTT connection, so it needs a development build — Expo Go is not enough.
 
+For a release APK you can sign with your own key: generate a keystore, put
+`android/keystore.properties` next to it (both are git-ignored, never commit
+them), and release builds will use it instead of the debug signing config:
+
+```bash
+keytool -genkeypair -keystore android/app/robesma-release.keystore \
+  -alias robesma -keyalg RSA -keysize 2048 -validity 10000
+# android/keystore.properties:
+# storePassword=...  keyPassword=...  keyAlias=robesma
+# storeFile=robesma-release.keystore
+cd android && ./gradlew assembleRelease
+```
+
+Keep the keystore and its passwords backed up somewhere safe — without them
+you cannot ship updates for an installed copy.
+
 ## How it works
 
 `src/roborock/` is a TypeScript port of the parts of `python-roborock`
