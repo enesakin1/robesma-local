@@ -130,19 +130,30 @@ describe('hawk authorization', () => {
 describe('api code login (mocked fetch)', () => {
   it('resolves the region then logs in with the emailed code', async () => {
     const calls: string[] = [];
-    (globalThis as unknown as {fetch: typeof fetch}).fetch = jest.fn(async (url: string) => {
-      calls.push(url);
-      const body = url.includes('getUrlByEmail')
-        ? {code: 200, data: {url: 'https://usiot.roborock.com', country: 'US', countrycode: 1}}
-        : {
+    const bodies: string[] = [];
+    (globalThis as unknown as {fetch: typeof fetch}).fetch = jest.fn(
+      async (url: string, init?: {body?: string}) => {
+        calls.push(url);
+        bodies.push(String(init?.body ?? ''));
+        let body: unknown;
+        if (url.includes('getUrlByEmail')) {
+          body = {code: 200, data: {url: 'https://usiot.roborock.com', country: 'US', countrycode: 1}};
+        } else if (url.includes('/api/v3/key/sign')) {
+          body = {code: 200, data: {k: 'signed-key'}};
+        } else if (url.includes('/api/v3/app/agreement/latest')) {
+          body = {code: 200, data: {majorVersion: 15, minorVersion: 2}};
+        } else {
+          body = {
             code: 200,
             data: {
               token: 'tok123',
               rriot: {u: 'u1', s: 's1', h: 'h1', k: 'k1', r: {a: 'https://api.example', m: 'ssl://mqtt.example:8883'}},
             },
           };
-      return {json: async () => body};
-    }) as unknown as typeof fetch;
+        }
+        return {json: async () => body};
+      },
+    ) as unknown as typeof fetch;
 
     const api = new RoborockApi('user@example.com');
     const userData = await api.codeLogin('123456');
@@ -150,7 +161,11 @@ describe('api code login (mocked fetch)', () => {
     expect(userData.token).toBe('tok123');
     expect(userData.rriot.k).toBe('k1');
     expect(calls[0]).toContain('/api/v1/getUrlByEmail');
-    expect(calls[1]).toContain('/api/v1/loginWithCode');
-    expect(calls[1]).toContain('verifycode=123456');
+    expect(calls[1]).toContain('/api/v3/key/sign');
+    expect(calls[2]).toContain('/api/v3/app/agreement/latest');
+    expect(calls[3]).toContain('/api/v4/auth/email/login/code');
+    expect(bodies[3]).toContain('code=123456');
+    expect(bodies[3]).toContain('majorVersion=15');
+    expect(bodies[3]).toContain('minorVersion=2');
   });
 });

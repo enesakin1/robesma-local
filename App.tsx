@@ -506,7 +506,7 @@ export default function App(): React.JSX.Element {
           onChangeText={setEmail}
         />
         <Pressable style={styles.button} disabled={busy} onPress={sendCode}>
-          <Text style={styles.buttonText}>{busy ? 'Working…' : 'Send code'}</Text>
+          <Text style={styles.buttonText}>{busy ? 'Working…' : 'Send email code'}</Text>
         </Pressable>
         {codeSent ? (
           <>

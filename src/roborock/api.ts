@@ -80,6 +80,7 @@ export function hawkAuthorization(
 
 export class RoborockApi {
   private iotInfo: IotLoginInfo | null = null;
+  private baseUrls: string[] = [...BASE_URLS];
   private readonly deviceIdentifier = randomUrlSafeToken(16);
 
   constructor(public readonly username: string) {}
@@ -96,22 +97,35 @@ export class RoborockApi {
     baseUrl: string,
     method: string,
     path: string,
-    opts?: {params?: Record<string, string>; headers?: Record<string, string>},
+    opts?: {
+      params?: Record<string, string>;
+      headers?: Record<string, string>;
+      form?: Record<string, string | number>;
+    },
   ): Promise<Record<string, unknown>> {
     const url = new URL(path, baseUrl);
     if (opts?.params) {
       for (const [key, value] of Object.entries(opts.params)) url.searchParams.set(key, value);
     }
+    const headers: Record<string, string> = {...(opts?.headers ?? {})};
+    let body: string | undefined;
+    if (opts?.form) {
+      body = Object.entries(opts.form)
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+        .join('&');
+      headers['Content-Type'] = headers['Content-Type'] ?? 'application/x-www-form-urlencoded';
+    }
     const response = await fetch(url.toString(), {
       method,
-      headers: opts?.headers,
+      headers,
+      body,
     });
     return (await response.json()) as Record<string, unknown>;
   }
 
   private async iotLoginInfo(): Promise<IotLoginInfo> {
     if (this.iotInfo) return this.iotInfo;
-    for (const iotUrl of BASE_URLS) {
+    for (const iotUrl of this.baseUrls) {
       const response = await this.requestJson(iotUrl, 'POST', '/api/v1/getUrlByEmail', {
         params: {email: this.username, needtwostepauth: 'false'},
       }).catch(() => null);
@@ -139,6 +153,36 @@ export class RoborockApi {
   }
 
   async requestCode(): Promise<void> {
+    const info = await this.iotLoginInfo();
+    if (info.country === null || info.countryCode === null) {
+      return this.requestCodeV1();
+    }
+    for (let attempt = 0; attempt < this.baseUrls.length; attempt++) {
+      const baseUrl = (await this.iotLoginInfo()).baseUrl;
+      const response = await this.requestJson(baseUrl, 'POST', '/api/v4/email/code/send', {
+        headers: {
+          header_clientid: this.headerClientId(),
+          header_clientlang: 'en',
+        },
+        form: {email: this.username, type: 'login', platform: ''},
+      });
+      if (response.code === 200) return;
+      if (response.code === 2008) throw new Error('No Roborock account found for that email.');
+      if (response.code === 9002) {
+        throw new Error('Too many code requests. Please wait a few minutes.');
+      }
+      if (response.code === 3030 && this.baseUrls.length > 1) {
+        // Wrong region base URL: drop it and resolve the next candidate.
+        this.baseUrls = this.baseUrls.filter(url => url !== baseUrl);
+        this.iotInfo = null;
+        continue;
+      }
+      throw new Error(`Could not send the code (${response.code}): ${String(response.msg ?? '')}`);
+    }
+    throw new Error('Could not send the code on any Roborock region.');
+  }
+
+  private async requestCodeV1(): Promise<void> {
     const response = await this.requestJson(await this.baseUrl(), 'POST', '/api/v1/sendEmailCode', {
       params: {username: this.username, type: 'auth'},
       headers: {header_clientid: this.headerClientId()},
@@ -150,7 +194,80 @@ export class RoborockApi {
     }
   }
 
+  private async signKeyV3(s: string): Promise<string> {
+    const response = await this.requestJson(await this.baseUrl(), 'POST', '/api/v3/key/sign', {
+      params: {s},
+      headers: {header_clientid: this.headerClientId()},
+    });
+    const data = response.data as {k?: string} | undefined;
+    if (response.code !== 200 || !data?.k) {
+      throw new Error(`Could not sign the login request (${response.code}).`);
+    }
+    return data.k;
+  }
+
+  private async agreementVersion(country: string): Promise<{majorVersion: number; minorVersion: number}> {
+    try {
+      const response = await this.requestJson(await this.baseUrl(), 'GET', '/api/v3/app/agreement/latest', {
+        params: {country},
+        headers: {header_clientlang: 'en'},
+      });
+      const data = response.data as {majorVersion?: number; minorVersion?: number} | undefined;
+      if (response.code === 200 && typeof data?.majorVersion === 'number' && typeof data?.minorVersion === 'number') {
+        return {majorVersion: data.majorVersion, minorVersion: data.minorVersion};
+      }
+    } catch {
+      // Fall through to the last known defaults below.
+    }
+    return {majorVersion: 14, minorVersion: 0};
+  }
+
   async codeLogin(code: string): Promise<UserData> {
+    const info = await this.iotLoginInfo();
+    if (info.country === null || info.countryCode === null) {
+      return this.codeLoginV1(code);
+    }
+    const mercyKs = randomUrlSafeToken(12).slice(0, 16);
+    const mercyK = await this.signKeyV3(mercyKs);
+    const agreement = await this.agreementVersion(info.country);
+    const response = await this.requestJson(info.baseUrl, 'POST', '/api/v4/auth/email/login/code', {
+      headers: {
+        header_clientid: this.headerClientId(),
+        'x-mercy-ks': mercyKs,
+        'x-mercy-k': mercyK,
+        header_clientlang: 'en',
+        header_appversion: '4.54.02',
+        header_phonesystem: 'iOS',
+        header_phonemodel: 'iPhone16,1',
+      },
+      form: {
+        country: info.country,
+        countryCode: info.countryCode,
+        email: this.username,
+        code,
+        majorVersion: agreement.majorVersion,
+        minorVersion: agreement.minorVersion,
+      },
+    });
+    if (response.code !== 200) {
+      if (response.code === 2018) throw new Error('That verification code is invalid.');
+      if (response.code === 3009) {
+        throw new Error('Accept the Roborock user agreement in the Roborock app first.');
+      }
+      if (response.code === 3006) {
+        throw new Error(
+          'The Roborock agreement needs to be accepted again. Open the Roborock app, sign in and accept the updated agreement, then try again.',
+        );
+      }
+      if (response.code === 3039) {
+        throw new Error('No account found for that email in this region. Check the email address.');
+      }
+      throw new Error(`Login failed (${response.code}): ${String(response.msg ?? '')}`);
+    }
+    return response.data as UserData;
+  }
+
+  private async codeLoginV1(code: string): Promise<UserData> {
     const response = await this.requestJson(await this.baseUrl(), 'POST', '/api/v1/loginWithCode', {
       params: {
         username: this.username,
@@ -165,7 +282,9 @@ export class RoborockApi {
         throw new Error('Accept the Roborock user agreement in the Roborock app first.');
       }
       if (response.code === 3006) {
-        throw new Error('The Roborock agreement needs to be accepted again in the Roborock app.');
+        throw new Error(
+          'The Roborock agreement needs to be accepted again. Open the Roborock app, sign in and accept the updated agreement, then try again.',
+        );
       }
       throw new Error(`Login failed (${response.code}): ${String(response.msg ?? '')}`);
     }
