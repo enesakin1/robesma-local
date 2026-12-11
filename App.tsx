@@ -88,7 +88,6 @@ const STRINGS = {
     lockEnable: 'Enable child lock',
     lockNeedDevice: 'Set a screen lock on this phone first (PIN, pattern or biometric in system settings), then enable the child lock.',
     lockFailed: 'Unlock cancelled or failed. Try again.',
-    opening: 'Opening…',
     deleteMap: 'Delete map',
     deleteMapTitle: 'Delete this map?',
     deleteMapMessage: 'Rooms on this map will be gone. This cannot be undone.',
@@ -185,7 +184,6 @@ const STRINGS = {
     lockEnable: 'Çocuk kilidini aç',
     lockNeedDevice: 'Önce bu telefona ekran kilidi koyun (sistem ayarlarından PIN, desen veya biyometrik), sonra çocuk kilidini açın.',
     lockFailed: 'Kilit açma iptal edildi veya başarısız. Tekrar deneyin.',
-    opening: 'Açılıyor…',
     deleteMap: 'Haritayı sil',
     deleteMapTitle: 'Bu harita silinsin mi?',
     deleteMapMessage: 'Bu haritadaki odalar gidecek. Bu işlem geri alınamaz.',
@@ -510,8 +508,8 @@ function AppInner(): React.JSX.Element {
       if (pending) {
         pendingSessionRef.current = null;
         try {
-          // enterControl fetches the home data over the network before it
-          // switches screens; the lock screen shows the spinner meanwhile.
+          // Same loading screen as a cold start while the home data loads.
+          setScreen('loading');
           await enterControl(pending.username, pending.userData);
         } catch (error) {
           showMessage(error instanceof Error ? error.message : String(error), 'error');
@@ -873,12 +871,6 @@ function AppInner(): React.JSX.Element {
         <Text style={styles.subtitle}>{t.lockSubtitle}</Text>
         <Text style={styles.hint}>{t.lockUseDeviceHint}</Text>
         {lockError ? <Text style={styles.errorText}>{lockError}</Text> : null}
-        {unlocking ? (
-          <>
-            <ActivityIndicator style={styles.spinner} color={palette.primary} />
-            <Text style={styles.hint}>{t.opening}</Text>
-          </>
-        ) : null}
         <Pressable
           android_ripple={{color: palette.rippleFill}}
           style={({pressed}) => [
