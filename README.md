@@ -1,113 +1,81 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# Robesma Local — Roborock control from your phone, no server
 
-# Getting Started
+Control your Roborock vacuum (V1 protocol models, e.g. Q7 Max) directly from
+this app: sign in with the code emailed by Roborock, and talk to the vacuum
+over Roborock's cloud MQTT — **no backend server to run, host or pay for**.
+Everything (login session, device choice, room names) stays on your phone.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+This is the sibling of the main Robesma project (Kotlin app + FastAPI
+backend): same job, different architecture. Use this repo if you don't want
+to set up a server.
 
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
-
-```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
+```
+[This app] --HTTPS login--> Roborock cloud ( REST )
+[This app] --MQTTS + AES--> Roborock cloud ( MQTT ) --> [your vacuum]
 ```
 
-## Step 2: Build and run your app
+## What it does
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+- Email-code sign-in (no password stored anywhere; Roborock sends a code)
+- Robot status + battery, room list with tap-to-clean and long-press rename
+- Clean whole house / selected rooms, dock, pause, resume (continues the
+  same job after a charging break), stop
+- Multiple maps: picker at the bottom when the robot has 2+ maps
+- Remap (delete map + quick mapping) behind a confirmation dialog
 
-### Android
+## Supported robots
 
-```sh
-# Using npm
-npm run android
+Roborock vacuums on the **V1 protocol** (`pv = "1.0"`): S4/S5/S6/S7/S8
+families, Q5/Q7/Q8, Q Revo, Saros, G10 lines and similar. **Tested on a real
+device: none yet for this React Native build** — the protocol/crypto layer
+is unit-tested byte-for-byte against `python-roborock` 7.13.0 vectors, and
+the sibling Kotlin+backend app is owner-tested on a Q7 Max. Not supported:
+B01 models (newer Q7/Q10 with `sc`/`ss` model codes) and A01 devices
+(Dyad/Zeo).
 
-# OR using Yarn
-yarn android
+## Build and run
+
+Requires Node 22+, JDK 17, Android SDK (platform 34+), and for iOS a Mac
+with Xcode.
+
+```bash
+npm install
+npm test             # protocol/crypto unit tests (no device needed)
+npm run android      # build + install on a connected device/emulator
+# or: cd android && ./gradlew assembleDebug
 ```
 
-### iOS
+The app uses a native TCP/TLS module (`react-native-tcp-socket`) for the
+MQTT connection, so it needs a development build — Expo Go is not enough.
 
-New apps use Swift Package Manager (SPM) for iOS dependencies. `init` sets this up for you, so you do not need CocoaPods or `pod install`.
+## How it works
 
-```sh
-# Using npm
-npm run ios
+`src/roborock/` is a TypeScript port of the parts of `python-roborock`
+this app needs:
 
-# OR using Yarn
-yarn ios
-```
+- `api.ts` — region discovery (`getUrlByEmail`), email-code login
+  (`loginWithCode`), home/device discovery and Hawk-signed REST calls
+- `protocol.ts` — V1 frame encode/decode (AES-128-ECB payloads, CRC32,
+  DPS envelope), RPC request/response correlation
+- `mqtt.ts` — a minimal MQTT 3.1.1 client over TLS TCP
+- `client.ts` — status/rooms/maps parsing and the clean/dock/pause/
+  resume/stop/remap commands
+- `crypto.ts` — MD5/SHA-256/HMAC and AES-ECB in pure JS
 
-When you add or remove a native library, the next iOS build picks up the change. To refresh the Swift Package Manager setup by hand, run:
+The session (`UserData` from login) is stored in AsyncStorage on the phone
+only. Nothing is sent anywhere except Roborock's own cloud.
 
-```sh
-npx react-native spm update
-```
+## Known limits
 
-If `init` printed a warning that the Swift Package Manager setup failed, run this command in the project folder, then try again:
+- Unofficial, reverse-engineered Roborock protocol — a Roborock-side
+  change can break it until the port is updated.
+- The LAN-local channel of `python-roborock` is not implemented; commands
+  go over the cloud MQTT connection, so the robot needs internet access.
+- Voice control is not included in this build (buttons only); see the main
+  Robesma repo for the voice-first Kotlin app.
+- On-device verification (real login + cleaning) is still pending for this
+  build; please report issues with the exact error shown on screen.
 
-```sh
-npx react-native spm add --deintegrate
-```
+## License
 
-#### Using CocoaPods instead
-
-To create a new app with CocoaPods, add `--skip-spm` to the `init` command:
-
-```sh
-npx @react-native-community/cli@latest init MyApp --skip-spm
-```
-
-To switch an existing app from Swift Package Manager to CocoaPods, run:
-
-```sh
-npx react-native spm deinit
-bundle install
-cd ios && bundle exec pod install
-```
-
-With CocoaPods, run `bundle exec pod install` again each time you update your native dependencies. For more information, see the [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+MIT (see [LICENSE](LICENSE)).

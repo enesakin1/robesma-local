@@ -1,6 +1,6 @@
 {
-  "name": "RobesmaLocal",
-  "version": "0.0.1",
+  "name": "robesma-local",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -11,10 +11,15 @@
     "test": "jest"
   },
   "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.1.0",
+    "@react-native/new-app-screen": "0.89.0",
+    "aes-js": "^3.1.2",
+    "hash.js": "^1.1.7",
+    "js-md5": "^0.11.0",
     "react": "19.3.0",
     "react-native": "0.89.0",
-    "@react-native/new-app-screen": "0.89.0",
-    "react-native-safe-area-context": "^5.5.2"
+    "react-native-safe-area-context": "^5.5.2",
+    "react-native-tcp-socket": "^6.4.3"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -27,7 +32,9 @@
     "@react-native/jest-preset": "0.89.0",
     "@react-native/metro-config": "0.89.0",
     "@react-native/typescript-config": "0.89.0",
+    "@types/aes-js": "^3.1.4",
     "@types/jest": "^29.5.13",
+    "@types/js-md5": "^0.8.0",
     "@types/react": "^19.2.0",
     "@types/react-test-renderer": "^19.1.0",
     "eslint": "^8.19.0",
